@@ -48,88 +48,62 @@ function ridgedFbm(x, y, octaves = 5) {
 const SUN_DIR_XZ = new THREE.Vector2(0.52, -0.83).normalize();
 
 /**
- * Computes the organic shoreline radius of the central frosted skating pond at a given azimuth angle.
- * Must stay synchronized with IceMirrorShader in MiniatureBase.js for seamless snow-feathered shore blending.
- */
-function getShoreRadius(angle) {
-  return (
-    9.1 +
-    Math.cos(angle * 2.0) * 0.85 +
-    Math.sin(angle * 3.0 + 0.5) * 0.62 +
-    Math.cos(angle * 5.0 - 1.1) * 0.32
-  );
-}
-
-/**
- * Single Unified Continuous Concave Elevation Function for the ENTIRE 360-degree Snowy Valley -> Foothills -> Peaks!
- * Strictly concave upward sweep (NO flat intermediate plateau shelf!) so the foreground snowy banks flow
- * uninterrupted right up into the sweeping alpine mountain flanks with ZERO horizon seam or disconnection.
+ * Endless Continuous Rolling Nordic/Sky Snowfield Elevation (Plan 3):
+ * - Center (r = 0..4.2): Plush snowy village square for the Christmas tree, gifts & golden reindeer
+ * - Mid ring (r = 4.2..11): Gentle organic snow knolls cradling the 8 asymmetric cozy cottages
+ * - Endless snow plains (r = 10..44): Soft sweeping undulating snowdrifts with ZERO cliff or seam
+ * - Far horizon (r = 36..68): Ultra-soft, low, misty pastel snow ridge silhouettes melting into the sky!
  */
 function sampleUnifiedTerrainHeight(x, z) {
   const r = Math.hypot(x, z);
-  const angle = Math.atan2(z, x);
-  const shoreR = getShoreRadius(angle);
-
-  // Smooth progress outward from the organic pond shoreline
-  const dShore = Math.max(0, r - shoreR);
-
-  // 1. Soft recessed lip tucking cleanly beneath the frosted skating pond edge
-  const edgeBlend = THREE.MathUtils.smoothstep(dShore, 0.0, 1.8);
-  const underIceLip = (1.0 - edgeBlend) * -0.22;
-
-  // Keep front camera corridor (z > 0) gentle & low near the pond while side & rear slopes sweep smoothly upward
   const dirZ = z / Math.max(1.0, r);
+  const backWeight = THREE.MathUtils.smoothstep(-dirZ, -0.55, 0.45);
+
+  // 1. Plush central town square & gentle welcoming snowy village bowl
+  const centerMound = Math.pow(Math.max(0, 1.0 - Math.min(1, r / 3.8) ** 2), 1.2) * 0.13;
+
+  // Natural asymmetric snow knolls beneath cottage clusters (higher back-left village hill, softer right swell!)
+  const knollBackLeft = Math.exp(-(((x + 4.8) / 4.6) ** 2 + ((z + 5.2) / 4.2) ** 2)) * 0.52;
+  const knollRight = Math.exp(-(((x - 5.6) / 4.4) ** 2 + ((z + 2.8) / 4.0) ** 2)) * 0.36;
+  const knollFrontLeft = Math.exp(-(((x + 5.4) / 3.6) ** 2 + ((z - 2.6) / 3.4) ** 2)) * 0.24;
+  const knollFrontRight = Math.exp(-(((x - 4.8) / 3.4) ** 2 + ((z - 3.8) / 3.2) ** 2)) * 0.20;
+
+  // 2. Endless gently rolling snow plains stretching smoothly outward in all 360° directions
+  const plainBlend = THREE.MathUtils.smoothstep(r, 8.5, 22.0);
+  const rollingPlains =
+    (fbm2(x * 0.068 + 1.9, z * 0.068 - 2.4, 4) - 0.42) * 1.85 * plainBlend +
+    (fbm2(x * 0.19 + 0.7, z * 0.19 - 1.3, 3) - 0.45) * 0.28 * THREE.MathUtils.smoothstep(r, 3.5, 11.0);
+
+  // Keep foreground camera corridor (z > 6, |x| < 12) gracefully low & open so camera view is always unobstructed
+  const frontGentle = 0.25 + 0.75 * backWeight;
+  const valleyBowlRise = THREE.MathUtils.smoothstep(r, 14.0, 52.0) * 1.45 * frontGentle;
+
+  // 3. Ultra-soft, low, poetic distant horizon snow ridges (far out at r = 34..66, never blocking sky/clouds!)
+  const ridgeT = THREE.MathUtils.smoothstep(r, 32.0, 58.0);
+  const ridgeOuterFade = 1.0 - THREE.MathUtils.smoothstep(r, 63.0, 72.0);
+  const ridgeEnv = Math.pow(Math.max(0, ridgeT), 1.35) * ridgeOuterFade;
+  const softHills =
+    fbm2(x * 0.042 + 3.2, z * 0.042 - 1.8, 4) * 0.65 +
+    ridgedFbm(x * 0.036 - 1.1, z * 0.036 + 2.3, 3) * 0.35;
+
+  // Slight open pass toward the glowing sunset azimuth so warm sunset clouds & Milky Way shine cleanly behind the tree
   const dirX = x / Math.max(1.0, r);
-  const backAmphitheater = THREE.MathUtils.smoothstep(-dirZ, -0.68, 0.35);
-  const sideWing = 0.52 + 0.48 * Math.pow(Math.abs(dirX), 1.25);
+  const sunDot = dirX * SUN_DIR_XZ.x + dirZ * SUN_DIR_XZ.y;
+  const sunsetPass = 1.0 - Math.pow(Math.max(0, sunDot), 2.0) * 0.38;
 
-  // 2. Strictly concave continuous valley-to-foothill bowl (never flattens into a detached shelf, leaves upper sky & sunset clouds open!)
-  const bowlT = THREE.MathUtils.clamp(dShore / 36.0, 0, 1);
-  const mtBackFade = 1.0 - THREE.MathUtils.smoothstep(r, 50.0, 62.0);
-  const concaveBowl =
-    (Math.pow(bowlT, 1.42) * 5.2 +
-      THREE.MathUtils.smoothstep(dShore, 0.3, 14.0) * 0.72 * sideWing) *
-    (0.28 + 0.72 * backAmphitheater) *
-    mtBackFade;
+  const distantHills = ridgeEnv * (2.2 + softHills * 9.6) * sunsetPass * (0.35 + 0.65 * backWeight);
 
-  // Soft rolling wind-sculpted snowdrifts across the shoreline banks & village hillsides
-  const snowDrifts =
-    (fbm2(x * 0.13 + 2.3, z * 0.13 - 1.7, 4) - 0.35) *
-    1.05 *
-    THREE.MathUtils.smoothstep(dShore, 0.4, 6.0) *
-    (0.42 + 0.58 * backAmphitheater) *
-    mtBackFade;
-
-  // 3. Sweeping diagonal alpine mountain spurs & sculpted peaks emerging smoothly right out of the village slopes!
-  const mtT = THREE.MathUtils.smoothstep(dShore, 3.0, 34.0);
-  const mtEnv = Math.pow(Math.max(0, mtT), 1.42) * mtBackFade;
-
-  // Dramatic left & right twilight mountain shoulders framing the coral-peach sunset valley pass (Reference Image 2!)
-  const leftSpur = Math.exp(-Math.pow((dirX + 0.64) * 2.0, 2.0)) * THREE.MathUtils.smoothstep(-dirZ, -0.05, 0.72);
-  const rightSpur = Math.exp(-Math.pow((dirX - 0.66) * 2.0, 2.0)) * THREE.MathUtils.smoothstep(-dirZ, -0.05, 0.72);
-  const spurLift =
-    (leftSpur * 4.4 + rightSpur * 3.1) *
-    Math.pow(THREE.MathUtils.clamp(dShore / 28.0, 0, 1), 1.35) *
-    mtBackFade;
-
-  const nx = x * 0.054 + 2.1;
-  const nz = z * 0.054 - 1.47;
-  const ridge1 = Math.pow(Math.max(0, ridgedFbm(nx, nz, 5)), 1.42);
-  const ridge2 = ridgedFbm(nx * 2.1 + 3.4, nz * 2.1 - 2.6, 3);
-  const broad = fbm2(nx * 0.46 + 1.2, nz * 0.46 - 1.8, 3);
-
-  // Scenic sunset mountain pass opening gracefully behind the Christmas tree & starburst topper
-  const dirDot = dirX * SUN_DIR_XZ.x + dirZ * SUN_DIR_XZ.y;
-  const passOpen = 1.0 - Math.pow(Math.max(0, dirDot), 1.9) * 0.40;
-
-  const mountainHeight =
-    mtEnv *
-    11.2 *
-    (0.22 + 0.78 * (ridge1 * 0.72 + ridge2 * 0.16 + broad * 0.20)) *
-    passOpen *
-    (0.38 + 0.62 * backAmphitheater);
-
-  return underIceLip + concaveBowl + snowDrifts + spurLift + mountainHeight;
+  return (
+    0.36 +
+    centerMound +
+    knollBackLeft +
+    knollRight +
+    knollFrontLeft +
+    knollFrontRight +
+    rollingPlains * (0.45 + 0.55 * backWeight) +
+    valleyBowlRise +
+    distantHills
+  );
 }
 
 /**
@@ -282,157 +256,115 @@ function createContactShadowTexture() {
 }
 
 /**
- * Single Unified Seamless Terrain Shader covering BOTH the rolling rose-lavender snow valley floor
- * AND the towering dark-indigo / coral-crested Alpine peaks—eliminating ANY visible seam!
+ * Procedural silky wind-swept powder snow texture + subtle frost sheen (ZERO mottled spots or tiling dots!).
  */
-const UnifiedDreamsTerrainShader = {
-  uniforms: {
-    uMorph: { value: 0 },
-    uBaseY: { value: TREE_METRICS.baseY }
-  },
-  vertexShader: /* glsl */ `
-    varying vec3 vWorldPos;
-    varying vec3 vWorldNormal;
+function createUnifiedSnowTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#f2eaf0';
+  ctx.fillRect(0, 0, size, size);
 
-    void main() {
-      vec4 wp = modelMatrix * vec4(position, 1.0);
-      vWorldPos = wp.xyz;
-      vWorldNormal = normalize(mat3(modelMatrix) * normal);
-      gl_Position = projectionMatrix * viewMatrix * wp;
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform float uMorph;
-    uniform float uBaseY;
+  let seed = 3197;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
 
-    varying vec3 vWorldPos;
-    varying vec3 vWorldNormal;
+  // Broad, ultra-soft blurred wind-swept snow ribbons (wrapped seamlessly across tile edges!)
+  for (let i = 0; i < 90; i++) {
+    const gx = rand() * size;
+    const gy = rand() * size;
+    const rx = 45 + rand() * 85;
+    const ry = 14 + rand() * 32;
+    const isLight = rand() > 0.45;
+    const col0 = isLight ? 'rgba(255, 252, 254, 0.045)' : 'rgba(176, 160, 192, 0.038)';
+    const col1 = isLight ? 'rgba(255, 252, 254, 0.0)' : 'rgba(176, 160, 192, 0.0)';
 
-    float hash(vec2 p) {
-      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-    }
-
-    float noise(vec2 p) {
-      vec2 i = floor(p);
-      vec2 f = fract(p);
-      f = f * f * (3.0 - 2.0 * f);
-      return mix(
-        mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-        f.y
-      );
-    }
-
-    float fbm(vec2 p) {
-      float v = 0.0;
-      float a = 0.5;
-      for (int i = 0; i < 4; i++) {
-        v += a * noise(p);
-        p = p * 2.06 + vec2(1.7, -1.3);
-        a *= 0.5;
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = gx + ox * size;
+        const py = gy + oy * size;
+        if (px + rx < 0 || px - rx > size || py + ry < 0 || py - ry > size) continue;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(1, ry / rx);
+        const g = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
+        g.addColorStop(0, col0);
+        g.addColorStop(1, col1);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
-      return v;
     }
+  }
 
-    void main() {
-      float night = smoothstep(0.0, 1.0, uMorph);
-      vec3 N = normalize(vWorldNormal);
-      float elev = max(0.0, vWorldPos.y - uBaseY);
-      float radial = length(vWorldPos.xz);
+  // Ultra-delicate crystalline powder snow sparkle glints
+  for (let i = 0; i < 650; i++) {
+    const sx = rand() * size;
+    const sy = rand() * size;
+    ctx.fillStyle = `rgba(255, 255, 255, ${(0.05 + rand() * 0.08).toFixed(3)})`;
+    ctx.fillRect(sx, sy, 1.5, 1.5);
+  }
 
-      // Diagonal sweeping snowdrift & rock grain (unifies valley floor, foothills, and mountain flanks!)
-      float driftFlow = fbm(vec2(vWorldPos.x * 0.085 + vWorldPos.z * 0.055, vWorldPos.z * 0.085 - elev * 0.12));
-      float driftContour = fbm(vec2(vWorldPos.x * 0.16 - vWorldPos.z * 0.09, vWorldPos.z * 0.16 + 1.4));
-      float rockDetail = fbm(vec2(vWorldPos.x * 0.22 + vWorldPos.z * 0.20, elev * 0.55));
-      float snowGrain = fbm(vWorldPos.xz * 0.38);
-      float snowSparkle = fbm(vWorldPos.xz * 1.85);
-
-      // Subtle wind-carved snowdrift normal perturbation so the snowy valley has rich painterly relief
-      vec3 snowN = normalize(N + vec3((driftContour - 0.5) * 0.26, 0.0, (driftFlow - 0.5) * 0.26));
-
-      // Continuous slope + elevation snow blanket (calibrated to actual concave mountain flank slopes N.y in 0.70..0.93!)
-      // Thick velvety rose-blush snow sweeps uninterrupted from the pond shore right up mountain gullies & shoulders,
-      // while steeper mountain flanks naturally reveal sculpted twilight-indigo cliffs (Reference Image 2!).
-      float slopeUp = clamp(N.y + (driftFlow - 0.48) * 0.19 + (rockDetail - 0.5) * 0.09, 0.0, 1.0);
-      float cliffWeight = smoothstep(1.9, 6.2, elev);
-      float rockReveal = cliffWeight * (1.0 - smoothstep(0.68, 0.91, slopeUp));
-      float snowMask = 1.0 - rockReveal;
-
-      vec3 sunDir = normalize(vec3(0.52, 0.30, -0.82));
-      float ndotl = max(0.0, dot(snowN, sunDir));
-      float frontFill = max(0.0, dot(snowN, normalize(vec3(-0.32, 0.56, 0.76))));
-      float rimSun = pow(max(0.0, dot(N, normalize(vec3(0.54, 0.24, -0.80)))), 1.35);
-
-      // DAYTIME (Exact Reference Image 1 & 2 velvety warm rose-blush snow + sculpted twilight-indigo ridges + coral-peach crests!):
-      vec3 daySnowShadow = vec3(0.36, 0.27, 0.46);
-      vec3 daySnowMid = vec3(0.76, 0.54, 0.61);
-      vec3 daySnowLit = vec3(0.94, 0.72, 0.71);
-
-      float snowLight = frontFill * 0.45 + ndotl * 0.57 + (driftContour - 0.45) * 0.30 + snowGrain * 0.12;
-      vec3 daySnow = mix(daySnowShadow, daySnowMid, smoothstep(0.06, 0.62, snowLight));
-      daySnow = mix(daySnow, daySnowLit, smoothstep(0.52, 0.94, snowLight));
-
-      // Warm luminous coral-peach sunset alpenglow kissing the sunlit upper alpine ridges (Reference Image 2!)
-      vec3 alpenglowCrest = vec3(1.24, 0.66, 0.44);
-      daySnow = mix(daySnow, alpenglowCrest, smoothstep(0.20, 0.72, ndotl * 0.72 + rimSun * 0.70) * smoothstep(2.4, 8.2, elev));
-      daySnow *= (0.94 + 0.10 * snowSparkle);
-
-      // Sculpted velvety twilight-indigo mountain rock (matching Reference Image 2's rich dusk silhouettes!)
-      vec3 dayRock = mix(vec3(0.13, 0.14, 0.29), vec3(0.29, 0.24, 0.44), rockDetail * 0.65 + ndotl * 0.48);
-      vec3 dayCol = mix(dayRock, daySnow, snowMask);
-      dayCol += vec3(1.06, 0.50, 0.34) * rimSun * smoothstep(2.8, 9.2, elev) * 0.34;
-
-      // Subtle warm golden sunset-hearth kiss near the pond shore
-      float shoreGlow = exp(-pow(max(0.0, radial - 9.4) * 0.24, 2.0)) * 0.06;
-      dayCol += vec3(0.96, 0.68, 0.50) * shoreGlow;
-
-      // NIGHTTIME (Unified velvety deep moonlit indigo snow flowing seamlessly into dark mountain peaks):
-      vec3 nightRock = mix(vec3(0.013, 0.018, 0.046), vec3(0.036, 0.045, 0.094), rockDetail * 0.5 + ndotl * 0.5);
-      vec3 nightSnow = mix(vec3(0.034, 0.044, 0.096), vec3(0.098, 0.122, 0.228), frontFill * 0.32 + ndotl * 0.52 + rimSun * 0.28 + (driftContour - 0.5) * 0.14);
-      vec3 nightCol = mix(nightRock, nightSnow, snowMask);
-
-      vec3 lit = mix(dayCol, nightCol, night);
-
-      // Gentle atmospheric perspective (keeps nearby snow & foothills rich while far peaks kiss the warm sunset horizon)
-      float dist = length(cameraPosition - vWorldPos);
-      float hazeAmt = 1.0 - exp(-pow(max(0.0, dist - 22.0) * mix(0.009, 0.015, night), 1.45));
-      hazeAmt = clamp(hazeAmt, 0.0, mix(0.42, 0.72, night));
-
-      vec3 dayHaze = mix(vec3(0.50, 0.42, 0.60), vec3(0.98, 0.66, 0.52), smoothstep(-0.2, 0.9, dot(normalize(vWorldPos.xz), normalize(sunDir.xz))) * 0.58);
-      vec3 nightHaze = vec3(0.024, 0.032, 0.070);
-      vec3 finalCol = mix(lit, mix(dayHaze, nightHaze, night), hazeAmt);
-
-      gl_FragColor = vec4(finalCol, 1.0);
-    }
-  `
-};
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 1);
+  return tex;
+}
 
 /**
- * Builds ONE single continuous 360-degree terrain mesh stretching seamlessly from
- * beneath the frozen ice pond rim (r = 9.8) across the snowy village hillsides all the way up
- * to the towering distant Alpine mountain peaks (r = 62.0)—ZERO seam possible!
+ * Builds ONE continuous 360-degree endless rolling snowfield mesh from r = 0 all the way to r = 72!
+ * Extra-dense radial resolution inside the cozy village (r = 0..16), flowing uninterrupted out to soft misty
+ * horizon snow ridges—ZERO island edge, ZERO cliff seam, receives real 2048px soft cast shadows!
  */
-function createUnifiedTerrainGeo(baseY) {
-  const angSegs = 240;
-  const radSegs = 80;
+function createEndlessSnowfieldGeo(baseY) {
+  const angSegs = 180;
+  const radSegs = 76;
   const geo = new THREE.PlaneGeometry(1, 1, angSegs, radSegs);
   const pos = geo.attributes.position;
+  const uvAttr = geo.attributes.uv;
+  const colors = new Float32Array(pos.count * 3);
+
+  const cVillageSnow = new THREE.Color(0xf6eaee);
+  const cDriftShade = new THREE.Color(0xcab6cc);
+  const cFarRidge = new THREE.Color(0x9a89ad);
+  const tmpCol = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
     const u = THREE.MathUtils.clamp(pos.getX(i) + 0.5, 0, 1);
     const v = THREE.MathUtils.clamp(pos.getY(i) + 0.5, 0, 1);
     const angle = u * Math.PI * 2;
-    const shoreR = getShoreRadius(angle);
-
-    // Extra vertex density across shoreline banks, village slopes & sweeping foothills out to peaks (r = 62.0)
-    const r = (shoreR - 0.85) + Math.pow(v, 1.32) * (62.0 - (shoreR - 0.85));
+    // Non-linear radial distribution: dense crisp snow contours inside the village, sweeping smoothly to r = 72!
+    const r = v === 0 ? 0.002 : Math.pow(v, 1.62) * 72.0;
     const x = Math.cos(angle) * r;
     const z = Math.sin(angle) * r;
     const h = sampleUnifiedTerrainHeight(x, z);
 
     pos.setXYZ(i, x, baseY + h, z);
+    // World-space planar UVs so fine snow grain tiles evenly with zero polar stretching!
+    uvAttr.setXY(i, x * 0.14, z * 0.14);
+
+    // Subtle painterly snowdrift tonal variation (warm velvety snow in village -> soft lavender-mauve drifts & far swells)
+    const driftTone = fbm2(x * 0.095 + 2.2, z * 0.095 - 1.6, 3);
+    const farMix = THREE.MathUtils.smoothstep(r, 24.0, 56.0);
+    const elevGlow = THREE.MathUtils.smoothstep(h, 0.35, 3.8);
+    tmpCol
+      .copy(cDriftShade)
+      .lerp(cVillageSnow, THREE.MathUtils.clamp(0.45 + driftTone * 0.55 - farMix * 0.25 + elevGlow * 0.12, 0, 1))
+      .lerp(cFarRidge, farMix * 0.42);
+    colors[i * 3] = tmpCol.r;
+    colors[i * 3 + 1] = tmpCol.g;
+    colors[i * 3 + 2] = tmpCol.b;
   }
 
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -547,18 +479,57 @@ export class WinterWorld {
   _buildUnifiedTerrain() {
     const baseY = TREE_METRICS.baseY;
 
-    this.terrainMat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(UnifiedDreamsTerrainShader.uniforms),
-      vertexShader: UnifiedDreamsTerrainShader.vertexShader,
-      fragmentShader: UnifiedDreamsTerrainShader.fragmentShader
+    // ONE seamless 360-degree endless rolling snowfield with real soft cast shadows & smooth horizon fog dissolve!
+    const snowTex = createUnifiedSnowTexture();
+    this.peninsulaSnowMat = new THREE.MeshStandardMaterial({
+      color: 0xe6ced8,
+      map: snowTex,
+      bumpMap: snowTex,
+      bumpScale: 0.008,
+      vertexColors: true,
+      roughness: 0.90,
+      metalness: 0.01
     });
-    this.terrainMat.uniforms.uBaseY.value = baseY;
 
-    const terrainGeo = createUnifiedTerrainGeo(baseY);
-    const terrainMesh = new THREE.Mesh(terrainGeo, this.terrainMat);
-    this.group.add(terrainMesh);
+    const snowfieldGeo = createEndlessSnowfieldGeo(baseY);
+    const snowfieldMesh = new THREE.Mesh(snowfieldGeo, this.peninsulaSnowMat);
+    snowfieldMesh.receiveShadow = true;
+    this.group.add(snowfieldMesh);
 
-    this.disposables.push(terrainGeo, this.terrainMat);
+    // A few cozy snow-capped meadow boulders peeking gently out of the outer village snowdrifts
+    const rockGeo = new THREE.DodecahedronGeometry(0.32, 1);
+    const rockCapGeo = new THREE.SphereGeometry(0.28, 8, 6);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x4b4a62,
+      roughness: 0.92,
+      metalness: 0.03
+    });
+    this.meadowRockCapMat = new THREE.MeshStandardMaterial({
+      color: 0xe8d4dc,
+      roughness: 0.84
+    });
+
+    [
+      { x: -3.9, z: 7.4, sx: 1.35, sy: 0.62, sz: 1.05 },
+      { x: -4.4, z: 7.8, sx: 0.78, sy: 0.45, sz: 0.72 },
+      { x: 4.5, z: 7.2, sx: 1.25, sy: 0.56, sz: 0.96 },
+      { x: -9.6, z: 2.8, sx: 1.45, sy: 0.68, sz: 1.15 },
+      { x: 9.8, z: -1.6, sx: 1.38, sy: 0.64, sz: 1.08 }
+    ].forEach((p, idx) => {
+      const py = baseY + sampleUnifiedTerrainHeight(p.x, p.z);
+      const rock = new THREE.Mesh(rockGeo, rockMat);
+      rock.position.set(p.x, py + 0.06, p.z);
+      rock.scale.set(p.sx, p.sy, p.sz);
+      rock.rotation.set(0.2 * idx, idx * 1.1 + 0.5, 0.14);
+      this.group.add(rock);
+
+      const cap = new THREE.Mesh(rockCapGeo, this.meadowRockCapMat);
+      cap.position.set(p.x, py + 0.24 * p.sy + 0.08, p.z);
+      cap.scale.set(p.sx * 0.92, p.sy * 0.36, p.sz * 0.92);
+      this.group.add(cap);
+    });
+
+    this.disposables.push(snowTex, this.peninsulaSnowMat, snowfieldGeo, rockGeo, rockCapGeo, rockMat, this.meadowRockCapMat);
   }
 
   _buildCozyAlpineVillage() {
@@ -780,7 +751,8 @@ export class WinterWorld {
       ridgeSnow.position.set(0, roofH + 0.14, 0);
       rg.add(ridgeSnow);
 
-      // Charming warm glowing circular attic loft window nestled under the triangular gable peak!
+      // Charming warm glowing circular attic loft windows on BOTH gable ends (+Z and -Z)
+      // so cottages glow invitingly from inside the village square AND across the outer mirror sea!
       if (addAtticWindow) {
         const ringGeo = new THREE.TorusGeometry(0.22, 0.045, 8, 18);
         const glassGeo = new THREE.CircleGeometry(0.20, 16);
@@ -788,23 +760,25 @@ export class WinterWorld {
         const crossH = new THREE.BoxGeometry(0.40, 0.026, 0.03);
         extraGeos.push(ringGeo, glassGeo, crossV, crossH);
 
-        const attZ = runLen * 0.49;
         const attY = roofH * 0.44;
-        const ring = new THREE.Mesh(ringGeo, timberMat);
-        ring.position.set(0, attY, attZ);
-        rg.add(ring);
+        [1, -1].forEach((dir) => {
+          const attZ = dir * runLen * 0.49;
+          const ag = new THREE.Group();
+          ag.position.set(0, attY, attZ);
+          if (dir < 0) ag.rotation.y = Math.PI;
 
-        const glass = new THREE.Mesh(glassGeo, warmWindowMat);
-        glass.position.set(0, attY, attZ + 0.01);
-        rg.add(glass);
-
-        const cv = new THREE.Mesh(crossV, timberMat);
-        cv.position.set(0, attY, attZ + 0.022);
-        rg.add(cv);
-
-        const ch = new THREE.Mesh(crossH, timberMat);
-        ch.position.set(0, attY, attZ + 0.022);
-        rg.add(ch);
+          ag.add(new THREE.Mesh(ringGeo, timberMat));
+          const glass = new THREE.Mesh(glassGeo, warmWindowMat);
+          glass.position.z = 0.01;
+          ag.add(glass);
+          const cv = new THREE.Mesh(crossV, timberMat);
+          cv.position.z = 0.022;
+          ag.add(cv);
+          const ch = new THREE.Mesh(crossH, timberMat);
+          ch.position.z = 0.022;
+          ag.add(ch);
+          rg.add(ag);
+        });
       }
 
       if (!gableFront) {
@@ -888,11 +862,11 @@ export class WinterWorld {
       const g = new THREE.Group();
       let localChimneyTip = null;
 
-      // Deep recessed stone foundation sinking cleanly into sloped snow banks
-      const skirtGeo = new THREE.BoxGeometry(w * 1.04, 2.5, d * 1.04);
+      // Compact stone cellar foundation anchoring cleanly inside the floating snowy island (never pokes below waterline!)
+      const skirtGeo = new THREE.BoxGeometry(w * 1.03, 0.95, d * 1.03);
       extraGeos.push(skirtGeo);
       const skirt = new THREE.Mesh(skirtGeo, stoneMat);
-      skirt.position.y = -1.22;
+      skirt.position.y = -0.45;
       g.add(skirt);
 
       // Soft low snowdrift banks melting smoothly around the cottage corners into the hillside!
@@ -1088,16 +1062,18 @@ export class WinterWorld {
           g.add(ws);
         }
 
-        // Warm honey-amber glowing mullioned windows (front + sides)
+        // Warm honey-amber glowing mullioned windows on ALL FOUR sides (front, sides & back!)
+        // so cottages glow warmly from every 360° camera angle AND reflect golden windows into the surrounding mirror sea!
         const frontWinZ = d * 0.49;
-        if (w >= 2.25) {
-          addCozyWindow(-w * 0.28, h * 0.62, frontWinZ, 0, 0.40, 0.44);
-          addCozyWindow(w * 0.28, h * 0.62, frontWinZ, 0, 0.40, 0.44);
+        if (w >= 2.05) {
+          addCozyWindow(-w * 0.28, h * 0.62, frontWinZ, 0, 0.36, 0.40);
+          addCozyWindow(w * 0.28, h * 0.62, frontWinZ, 0, 0.36, 0.40);
         } else {
-          addCozyWindow(w * 0.24, h * 0.60, frontWinZ, 0, 0.42, 0.44);
+          addCozyWindow(w * 0.22, h * 0.60, frontWinZ, 0, 0.38, 0.40);
         }
-        addCozyWindow(w * 0.49, h * 0.60, 0.06, Math.PI * 0.5, 0.38, 0.42);
-        addCozyWindow(-w * 0.49, h * 0.60, 0.06, -Math.PI * 0.5, 0.38, 0.42);
+        addCozyWindow(w * 0.49, h * 0.60, 0.06, Math.PI * 0.5, 0.36, 0.40);
+        addCozyWindow(-w * 0.49, h * 0.60, 0.06, -Math.PI * 0.5, 0.36, 0.40);
+        addCozyWindow(0, h * 0.60, -d * 0.49, Math.PI, 0.40, 0.42);
       }
 
       // Cozy wooden doorway + festive miniature evergreen wreath + warm glowing porch lantern!
@@ -1180,19 +1156,35 @@ export class WinterWorld {
       return { group: g, localChimneyTip };
     };
 
-    // INTIMATE, HEARTWARMING LITTLE WINTER VILLAGE (7 varied storybook cottages — alternating gable-front & side-eave roofs!)
-    const buildings = [
-      // MAIN COZY HILLSIDE HAMLET (Left-back snowy bank — 5 tightly huddled storybook neighbors!)
-      { x: -9.5, z: -6.5, w: 2.5, h: 1.72, d: 1.95, isTower: false, gableFront: false, hasAwning: true, awningWarm: true, hasChimney: true, hasFirewood: true, hasFinial: false, ry: 0.56 },
-      { x: -11.7, z: -8.4, w: 2.15, h: 1.82, d: 2.05, isTower: false, gableFront: true, hasAwning: false, awningWarm: false, hasChimney: true, hasFirewood: false, hasFinial: false, ry: 0.44 },
-      { x: -9.3, z: -9.5, w: 1.62, h: 3.30, d: 1.62, isTower: true, gableFront: false, hasAwning: false, awningWarm: false, hasChimney: false, hasFirewood: false, hasFinial: true, ry: 0.48 },
-      { x: -7.5, z: -9.9, w: 2.05, h: 1.64, d: 1.95, isTower: false, gableFront: true, hasAwning: true, awningWarm: false, hasChimney: true, hasFirewood: false, hasFinial: false, ry: 0.28 },
-      { x: -11.1, z: -11.3, w: 1.95, h: 1.68, d: 1.8, isTower: false, gableFront: false, hasAwning: false, awningWarm: false, hasChimney: false, hasFirewood: false, hasFinial: false, ry: 0.40 },
-
-      // INTIMATE LAKESIDE 2-COTTAGE COMPANION NOOK (Right-back snow bank — offset side-by-side so BOTH silhouettes shine!)
-      { x: 8.3, z: -7.8, w: 2.4, h: 1.70, d: 1.95, isTower: false, gableFront: false, hasAwning: true, awningWarm: true, hasChimney: true, hasFirewood: true, hasFinial: false, ry: -0.58 },
-      { x: 10.9, z: -9.1, w: 2.05, h: 1.82, d: 2.05, isTower: false, gableFront: true, hasAwning: false, awningWarm: false, hasChimney: false, hasFirewood: false, hasFinial: false, ry: -0.44 }
+    // ORGANIC, ASYMMETRIC ROUND FAIRYTALE VILLAGE:
+    // 8 naturally clustered & staggered cottages (varied cluster gaps, radii, sizes, roof types & casual angles—ZERO mirror pairing!)
+    const ringSpecs = [
+      // Back-left Village Lantern Spire sitting on the snowy upper knoll
+      { deg: -119, r: 7.25, w: 1.50, h: 2.95, d: 1.50, yawJitter: 0.11, isTower: true, gableFront: false, hasAwning: false, awningWarm: false, hasChimney: false, hasFirewood: false, hasFinial: true },
+      // Snug bakery cottage nestled closer to the tree right beside the spire
+      { deg: -147, r: 6.20, w: 2.24, h: 1.60, d: 1.84, yawJitter: -0.15, isTower: false, gableFront: false, hasAwning: true, awningWarm: true, hasChimney: true, hasFirewood: true, hasFinial: false },
+      // Mid-left petite gable chalet stepped casually back
+      { deg: -175, r: 7.15, w: 1.84, h: 1.44, d: 1.72, yawJitter: 0.18, isTower: false, gableFront: true, hasAwning: true, awningWarm: false, hasChimney: true, hasFirewood: false, hasFinial: false },
+      // Front-left cozy gable cottage angled warmly near the curved left cove (breaks front left/right mirror!)
+      { deg: 141, r: 6.38, w: 1.98, h: 1.50, d: 1.76, yawJitter: -0.14, isTower: false, gableFront: true, hasAwning: true, awningWarm: true, hasChimney: false, hasFirewood: false, hasFinial: false },
+      // Back-right gable cottage tucked further back on a snowy swell
+      { deg: -63, r: 7.35, w: 2.08, h: 1.58, d: 1.80, yawJitter: -0.16, isTower: false, gableFront: true, hasAwning: false, awningWarm: false, hasChimney: true, hasFirewood: false, hasFinial: false },
+      // Upper-right cozy tea house jutting gently nearer the central plaza
+      { deg: -23, r: 6.05, w: 2.28, h: 1.64, d: 1.86, yawJitter: 0.13, isTower: false, gableFront: false, hasAwning: true, awningWarm: true, hasChimney: true, hasFirewood: true, hasFinial: false },
+      // Lower-right petite companion cottage huddled casually behind-beside the tea house
+      { deg: 18, r: 7.18, w: 1.78, h: 1.38, d: 1.66, yawJitter: -0.18, isTower: false, gableFront: true, hasAwning: false, awningWarm: false, hasChimney: false, hasFirewood: false, hasFinial: false },
+      // Front-right snug dormer chalet tucked slightly further forward & asymmetric from the left side
+      { deg: 56, r: 6.42, w: 1.84, h: 1.38, d: 1.64, yawJitter: 0.16, isTower: false, gableFront: false, hasAwning: true, awningWarm: false, hasChimney: false, hasFirewood: false, hasFinial: false }
     ];
+
+    const buildings = ringSpecs.map((spec) => {
+      const rad = (spec.deg * Math.PI) / 180;
+      const x = Math.cos(rad) * spec.r;
+      const z = Math.sin(rad) * spec.r;
+      // Casually face inward toward the Christmas tree square with subtle organic neighborhood yaw variation
+      const ry = Math.atan2(-x, -z) + (spec.yawJitter || 0);
+      return { ...spec, x, z, ry };
+    });
 
     const glowPoolGeo = new THREE.PlaneGeometry(3.6, 3.6);
     glowPoolGeo.rotateX(-Math.PI * 0.5);
@@ -1276,41 +1268,53 @@ export class WinterWorld {
       }
     };
 
-    // Short snowy wooden yard fences linking cottage side-yards cleanly (every doorway stays wide open & welcoming!)
-    addCozyFenceCurve([
-      [-11.8, -6.7],
-      [-11.3, -5.9],
-      [-10.6, -5.5]
-    ]);
-    addCozyFenceCurve([
-      [-8.2, -7.8],
-      [-7.9, -8.5]
-    ]);
-    addCozyFenceCurve([
-      [9.4, -8.2],
-      [9.9, -8.6]
-    ]);
-    addCozyFenceCurve([
-      [9.5, -6.9],
-      [10.3, -7.3],
-      [11.0, -7.9]
-    ]);
+    // Organic short wooden yard fences linking scattered cottage side-yards (naturally uneven placements!)
+    const fenceArcs = [
+      [-142, -133, 7.6],
+      [-55, -42, 7.45],
+      [148, 160, 7.35],
+      [25, 36, 7.65],
+      [-108, -86, 7.85]
+    ];
+    fenceArcs.forEach(([degA, degB, fr]) => {
+      const steps = 3;
+      const pts = [];
+      for (let s = 0; s <= steps; s++) {
+        const deg = degA + ((degB - degA) * s) / steps;
+        const rad = (deg * Math.PI) / 180;
+        const rJitter = Math.sin(s * 1.9 + degA) * 0.16;
+        pts.push([Math.cos(rad) * (fr + rJitter), Math.sin(rad) * (fr + rJitter)]);
+      }
+      addCozyFenceCurve(pts);
+    });
 
-    // 4 WARM VINTAGE WOODEN VILLAGE STREETLAMPS guiding the snowy hamlet paths beside the frosted pond!
-    const lampPostGeo = new THREE.CylinderGeometry(0.036, 0.052, 1.48, 7);
-    const lampArmGeo = new THREE.BoxGeometry(0.32, 0.045, 0.045);
-    const lampGlowGeo = new THREE.OctahedronGeometry(0.115, 1);
-    const lampRoofGeo = new THREE.ConeGeometry(0.16, 0.12, 6);
-    const lampPoolGeo = new THREE.PlaneGeometry(2.8, 2.8);
+    // 6 WARM VINTAGE WOODEN VILLAGE STREETLAMPS dotted casually along the snowy village lanes!
+    const lampPostGeo = new THREE.CylinderGeometry(0.036, 0.052, 1.44, 7);
+    const lampArmGeo = new THREE.BoxGeometry(0.30, 0.045, 0.045);
+    const lampGlowGeo = new THREE.OctahedronGeometry(0.11, 1);
+    const lampRoofGeo = new THREE.ConeGeometry(0.15, 0.11, 6);
+    const lampPoolGeo = new THREE.PlaneGeometry(2.6, 2.6);
     lampPoolGeo.rotateX(-Math.PI * 0.5);
     extraGeos.push(lampPostGeo, lampArmGeo, lampGlowGeo, lampRoofGeo, lampPoolGeo);
 
-    const villageLamps = [
-      { x: -8.1, z: -6.1, ry: 0.45 },
-      { x: -6.3, z: -8.9, ry: 0.25 },
-      { x: -11.0, z: -6.7, ry: 0.65 },
-      { x: 7.2, z: -8.1, ry: -2.45 }
+    const lampSpecs = [
+      { deg: -138, r: 4.95 },
+      { deg: -96, r: 5.35 },
+      { deg: -44, r: 4.75 },
+      { deg: -4, r: 5.20 },
+      { deg: 34, r: 4.90 },
+      { deg: 152, r: 4.80 },
+      // Two welcoming wooden snow-lane entrance lanterns guiding visitors from the snowy plain into the village square!
+      { deg: 112, r: 7.45 },
+      { deg: 70, r: 7.35 }
     ];
+    const villageLamps = lampSpecs.map(({ deg, r: lr }) => {
+      const rad = (deg * Math.PI) / 180;
+      const x = Math.cos(rad) * lr;
+      const z = Math.sin(rad) * lr;
+      const ry = Math.atan2(-z, -x);
+      return { x, z, ry };
+    });
 
     villageLamps.forEach((lp) => {
       const ly = baseY + sampleUnifiedTerrainHeight(lp.x, lp.z);
@@ -1467,8 +1471,19 @@ export class WinterWorld {
 
   update(elapsed, morphProgress = 0) {
     const night = THREE.MathUtils.clamp(morphProgress, 0, 1);
-    if (this.terrainMat) {
-      this.terrainMat.uniforms.uMorph.value = night;
+    if (this.peninsulaSnowMat) {
+      this.peninsulaSnowMat.color.setRGB(
+        THREE.MathUtils.lerp(0.90, 0.28, night),
+        THREE.MathUtils.lerp(0.76, 0.34, night),
+        THREE.MathUtils.lerp(0.81, 0.52, night)
+      );
+    }
+    if (this.meadowRockCapMat) {
+      this.meadowRockCapMat.color.setRGB(
+        THREE.MathUtils.lerp(0.88, 0.28, night),
+        THREE.MathUtils.lerp(0.75, 0.34, night),
+        THREE.MathUtils.lerp(0.80, 0.52, night)
+      );
     }
     if (this.villageSnowRoofMat) {
       this.villageSnowRoofMat.color.setRGB(

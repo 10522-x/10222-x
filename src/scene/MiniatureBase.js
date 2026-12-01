@@ -1,173 +1,5 @@
 import * as THREE from 'three';
-import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { PALETTE, TREE_METRICS } from '../config/theme.js';
-
-/**
- * Seamless Unified Alpine Mirror-Ice Lake Shader (Linear HDR compatible).
- * Vibrant crystal cerulean sky-mirror in Golden Daytime -> velvety obsidian starry mirror at Night.
- */
-const IceMirrorShader = {
-  name: 'IceMirrorShader',
-  uniforms: {
-    color: { value: null },
-    tDiffuse: { value: null },
-    textureMatrix: { value: null },
-    uTime: { value: 0 },
-    uMorph: { value: 0 }
-  },
-  vertexShader: /* glsl */ `
-    uniform mat4 textureMatrix;
-    varying vec4 vMirrorUv;
-    varying vec3 vWorldPos;
-
-    void main() {
-      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-      vWorldPos = worldPosition.xyz;
-      vMirrorUv = textureMatrix * vec4(position, 1.0);
-      gl_Position = projectionMatrix * viewMatrix * worldPosition;
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform vec3 color;
-    uniform sampler2D tDiffuse;
-    uniform float uTime;
-    uniform float uMorph;
-
-    varying vec4 vMirrorUv;
-    varying vec3 vWorldPos;
-
-    float hash(vec2 p) {
-      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-    }
-
-    float noise(vec2 p) {
-      vec2 i = floor(p);
-      vec2 f = fract(p);
-      f = f * f * (3.0 - 2.0 * f);
-      return mix(
-        mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-        f.y
-      );
-    }
-
-    float fbm(vec2 p) {
-      float v = 0.0;
-      float a = 0.5;
-      for (int i = 0; i < 4; i++) {
-        v += a * noise(p);
-        p = p * 2.08 + vec2(1.9, -1.4);
-        a *= 0.5;
-      }
-      return v;
-    }
-
-    void main() {
-      float dist = length(vWorldPos.xz);
-      float angle = atan(vWorldPos.z, vWorldPos.x);
-      // Matches WinterWorld.js getShoreRadius(angle) exactly for organic snow-feathered shoreline blending!
-      float shoreR = 9.1 + cos(angle * 2.0) * 0.85 + sin(angle * 3.0 + 0.5) * 0.62 + cos(angle * 5.0 - 1.1) * 0.32;
-
-      float horizonFade = 1.0 - smoothstep(shoreR + 0.6, shoreR + 2.8, dist);
-      if (horizonFade <= 0.002) discard;
-
-      vec3 viewDir = normalize(cameraPosition - vWorldPos);
-      float ndotv = clamp(viewDir.y, 0.0, 1.0);
-      float fresnel = pow(1.0 - ndotv, 2.2);
-
-      // Authentic matte-satin frosted village skating-pond surface (Reference Image 1!):
-      // Layered cloudy ice frost, gentle wind-dusted snow patches & fine crystalline skating scuffs
-      float frostMacro = fbm(vWorldPos.xz * 0.24 + vec2(3.1, -1.7));
-      float frostCloud = fbm(vWorldPos.xz * 0.68 + vec2(-2.2, 4.5));
-      float frostGrain = noise(vWorldPos.xz * 3.8) * 0.6 + noise(vWorldPos.xz * 9.2) * 0.4;
-      // Subtle circular skate-rink frost swirl sheen
-      float rinkSwirl = noise(vec2(angle * 3.5, dist * 0.85 + frostMacro * 1.4));
-
-      // Soft feathered snowdrift lip along both the outer pond shoreline AND central stone plaza edge
-      float distToShore = shoreR - dist;
-      float shoreSnow = smoothstep(2.35, -0.25, distToShore + (frostMacro - 0.5) * 1.55);
-      float plazaFrost = smoothstep(4.9, 3.92, dist) * (0.45 + 0.55 * frostCloud);
-
-      // Silky 21-tap overlapping concentric frosted-ice blur on 256x256 buffer:
-      // Every tap overlaps within ~1.8 texels so bright cottage windows & stardust melt into
-      // creamy, continuous frosted pools of light (ZERO separated ghost dots, ZERO sharp mirror!)
-      vec4 projUv = vMirrorUv;
-      vec2 frostJitter = (vec2(frostCloud, frostGrain) - 0.5) * 0.0055 * projUv.w;
-      projUv.xy += frostJitter;
-
-      float r1 = (0.0044 + frostMacro * 0.0018) * projUv.w;
-      float r2 = r1 * 2.0;
-      float r3 = r1 * 3.1;
-
-      vec3 refl = texture2DProj(tDiffuse, projUv).rgb * 0.12;
-      // Inner ring (4 cardinal taps)
-      refl += (
-        texture2DProj(tDiffuse, projUv + vec4( r1,  0.0, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-r1,  0.0, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( 0.0,  r1, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( 0.0, -r1, 0.0, 0.0)).rgb
-      ) * 0.075;
-      // Mid ring (8 taps every 45 deg)
-      float d2 = r2 * 0.7071;
-      refl += (
-        texture2DProj(tDiffuse, projUv + vec4( r2,  0.0, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-r2,  0.0, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( 0.0,  r2, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( 0.0, -r2, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( d2,  d2, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-d2,  d2, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( d2, -d2, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-d2, -d2, 0.0, 0.0)).rgb
-      ) * 0.0425;
-      // Outer ring (8 taps rotated 22.5 deg for smooth isotropic frosted scatter)
-      float c3 = r3 * 0.9239;
-      float s3 = r3 * 0.3827;
-      refl += (
-        texture2DProj(tDiffuse, projUv + vec4( c3,  s3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-c3,  s3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( c3, -s3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-c3, -s3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( s3,  c3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-s3,  c3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4( s3, -c3, 0.0, 0.0)).rgb +
-        texture2DProj(tDiffuse, projUv + vec4(-s3, -c3, 0.0, 0.0)).rgb
-      ) * 0.03;
-
-      // Soft HDR highlight roll-off so pinpoint stars/windows become gentle velvety frosted glows
-      refl = refl / (vec3(1.0) + refl * 0.38);
-
-      // Exact Reference Image 1 Matte-Satin Frosted Skating Pond Palette:
-      // Cool dusty periwinkle-slate frosted ice nestled inside warmer velvety rose-blush snow banks!
-      float frostTone = clamp(frostMacro * 0.45 + frostCloud * 0.35 + rinkSwirl * 0.20, 0.0, 1.0);
-      vec3 dayIceCenter = mix(vec3(0.39, 0.44, 0.56), vec3(0.55, 0.54, 0.65), frostTone);
-      dayIceCenter = mix(dayIceCenter, vec3(0.73, 0.56, 0.63), plazaFrost * 0.32);
-      vec3 dayShoreSnow = vec3(0.74, 0.55, 0.62); // Exact tonal match to WinterWorld daySnowMid!
-      vec3 dayIceBase = mix(dayIceCenter, dayShoreSnow, shoreSnow * 0.90);
-
-      vec3 nightIceCenter = mix(vec3(0.044, 0.058, 0.114), vec3(0.084, 0.100, 0.172), frostTone);
-      nightIceCenter = mix(nightIceCenter, vec3(0.092, 0.112, 0.195), plazaFrost * 0.30);
-      vec3 nightShoreSnow = vec3(0.056, 0.072, 0.145);
-      vec3 nightIceBase = mix(nightIceCenter, nightShoreSnow, shoreSnow * 0.88);
-
-      vec3 iceBase = mix(dayIceBase, nightIceBase, uMorph);
-
-      // Soft, restrained frosted-ice reflection (subtle 10-22% satin sheen in Day; dreamy 18-34% glow in Night!)
-      // Thicker frost clouds & powdery snowy shores naturally dampen reflection down to matte snow!
-      float dayRefl = mix(0.10, 0.22, fresnel) * (1.0 - frostCloud * 0.36);
-      float nightRefl = mix(0.18, 0.34, fresnel) * (1.0 - frostCloud * 0.28);
-      float reflStrength = mix(dayRefl, nightRefl, uMorph);
-      reflStrength *= (1.0 - shoreSnow * 0.95) * (1.0 - plazaFrost * 0.55);
-
-      // Gentle frosty micro-sparkle catching warm sunset blush or cool moonlit starlight
-      float frostSheen = smoothstep(0.64, 0.96, frostGrain) * (0.045 + 0.065 * fresnel) * (1.0 - shoreSnow * 0.4);
-      vec3 sheenTint = mix(vec3(0.94, 0.78, 0.76), vec3(0.72, 0.82, 0.98), uMorph);
-
-      vec3 finalColor = mix(iceBase, refl * mix(0.84, 0.88, uMorph), reflStrength) + sheenTint * frostSheen;
-      float alpha = clamp((0.96 + fresnel * 0.04) * horizonFade, 0.0, 0.99);
-      gl_FragColor = vec4(finalColor, alpha);
-    }
-  `
-};
 
 const snowVertexShader = /* glsl */ `
   uniform float uTime;
@@ -431,133 +263,56 @@ export class MiniatureBase {
     this.group.add(this.dioramaGroup);
     this.disposables = [];
 
-    this._buildInfiniteIceMirrorFloor();
     this._buildLuxurySnowTerracePlaza();
     this._buildGiftBoxes();
     this._buildGoldenReindeer();
     this._buildFallingSnow();
   }
 
-  _buildInfiniteIceMirrorFloor() {
-    const floorGeo = new THREE.CircleGeometry(14.5, 128);
-    // Soft low-res frosted reflection buffer + overlapping 21-tap blur = silky creamy frosted ice sheen!
-    const texW = 256;
-    const texH = 256;
-
-    this.iceMirrorFloor = new Reflector(floorGeo, {
-      shader: IceMirrorShader,
-      color: 0x162438,
-      textureWidth: texW,
-      textureHeight: texH,
-      clipBias: 0.002,
-      multisample: 0
-    });
-
-    this.iceMirrorFloor.material.transparent = true;
-    this.iceMirrorFloor.material.depthWrite = false;
-    this.iceMirrorFloor.rotation.x = -Math.PI / 2;
-    this.iceMirrorFloor.position.y = TREE_METRICS.baseY;
-    this.iceMirrorFloor.renderOrder = -1;
-
-    this.group.add(this.iceMirrorFloor);
-    this.disposables.push(floorGeo);
-  }
-
   _buildLuxurySnowTerracePlaza() {
-    // Replaces flat white paper pancake with an architectural Stepped Frosted-Stone & Snow Terrace!
-    // Receives real soft cast shadows from the tree, gifts, and sculpted golden reindeer!
+    // The unified connected snowy peninsula ground itself is built seamlessly in WinterWorld.js!
+    // Here we place the warm lantern bollards framing the front snowy promontory + soft warm snow hearth halo.
     const baseY = TREE_METRICS.baseY;
 
-    const stoneMat = new THREE.MeshStandardMaterial({
-      color: 0x626f8f,
-      roughness: 0.78,
-      metalness: 0.06
-    });
     const goldInlayMat = new THREE.MeshStandardMaterial({
       color: PALETTE.champagneGold,
       metalness: 0.94,
       roughness: 0.2
     });
-    this.snowTerraceMat = new THREE.MeshStandardMaterial({
-      color: 0xe6d2da, // Warm rose-blush snow harmonizing with the Village of Dreams valley!
-      roughness: 0.84,
-      metalness: 0.02
-    });
     this.bollardGlowMat = new THREE.MeshStandardMaterial({
       color: 0xffe8bf,
       emissive: 0xffa445,
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 0.95,
       roughness: 0.2
     });
 
-    // 1. Lower beveled pale-stone terrace step anchored cleanly into the mirror ice lake
-    const lowerStepGeo = new THREE.CylinderGeometry(3.85, 4.02, 0.16, 72);
-    const lowerStep = new THREE.Mesh(lowerStepGeo, stoneMat);
-    lowerStep.position.y = baseY + 0.06;
-    lowerStep.receiveShadow = true;
-    this.dioramaGroup.add(lowerStep);
-
-    // 2. Upper stone ring with delicate champagne-gold architectural inlay trim
-    const upperStepGeo = new THREE.CylinderGeometry(3.52, 3.64, 0.16, 72);
-    const upperStep = new THREE.Mesh(upperStepGeo, stoneMat);
-    upperStep.position.y = baseY + 0.19;
-    upperStep.receiveShadow = true;
-    this.dioramaGroup.add(upperStep);
-
-    const goldRingGeo = new THREE.TorusGeometry(3.53, 0.018, 12, 96);
-    const goldRing = new THREE.Mesh(goldRingGeo, goldInlayMat);
-    goldRing.rotation.x = Math.PI / 2;
-    goldRing.position.y = baseY + 0.275;
-    this.dioramaGroup.add(goldRing);
-
-    // 3. Softly contoured 3D fresh snow blanket crowning the terrace (receives crisp soft shadows!)
-    const snowGeo = new THREE.CylinderGeometry(3.42, 3.48, 0.12, 72, 6);
-    const sp = snowGeo.attributes.position;
-    for (let i = 0; i < sp.count; i++) {
-      const x = sp.getX(i);
-      const y = sp.getY(i);
-      const z = sp.getZ(i);
-      if (y > 0) {
-        const r = Math.hypot(x, z);
-        const normR = Math.min(1, r / 3.42);
-        const angle = Math.atan2(z, x);
-        const cushion = Math.pow(Math.max(0, 1.0 - normR * normR), 1.3) * 0.18;
-        const drift = Math.sin(angle * 3.0 + normR * 4.0) * 0.025 * (1.0 - normR);
-        sp.setY(i, y + cushion + drift);
-      }
-    }
-    snowGeo.computeVertexNormals();
-    const snowTop = new THREE.Mesh(snowGeo, this.snowTerraceMat);
-    snowTop.position.y = baseY + 0.26;
-    snowTop.receiveShadow = true;
-    this.dioramaGroup.add(snowTop);
-
-    // 4. Six petite brushed-gold & frosted-glass terrace bollard lanterns framing the plaza rim
-    const bolPostGeo = new THREE.CylinderGeometry(0.032, 0.04, 0.34, 10);
+    // Petite brushed-gold & warm-amber lantern bollards lining the front arc of the connected tree promontory
+    const bolPostGeo = new THREE.CylinderGeometry(0.032, 0.04, 0.36, 10);
     const bolGlassGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.14, 10);
     const bolCapGeo = new THREE.ConeGeometry(0.068, 0.075, 10);
-    for (let i = 0; i < 6; i++) {
-      const ang = (i / 6) * Math.PI * 2 + 0.32;
-      const r = 3.64;
+    // Placed gracefully along the front waterfront & opening smoothly into the back snow walkways!
+    const bollardAngles = [0.22, 0.95, 1.57, 2.19, 2.92, -1.57];
+    bollardAngles.forEach((ang) => {
+      const r = 3.42;
       const bol = new THREE.Group();
       const post = new THREE.Mesh(bolPostGeo, goldInlayMat);
-      post.position.y = 0.17;
+      post.position.y = 0.18;
       post.castShadow = true;
       bol.add(post);
 
       const glass = new THREE.Mesh(bolGlassGeo, this.bollardGlowMat);
-      glass.position.y = 0.39;
+      glass.position.y = 0.40;
       bol.add(glass);
 
       const cap = new THREE.Mesh(bolCapGeo, goldInlayMat);
-      cap.position.y = 0.495;
+      cap.position.y = 0.505;
       bol.add(cap);
 
-      bol.position.set(Math.cos(ang) * r, baseY + 0.14, Math.sin(ang) * r);
+      bol.position.set(Math.cos(ang) * r, baseY + 0.30, Math.sin(ang) * r);
       this.dioramaGroup.add(bol);
-    }
+    });
 
-    // 5. Subtle warm starlight medallion on the snow center during Nighttime Nebula state
+    // Subtle warm golden snow hearth halo beneath the Christmas tree & gift ring
     const haloCanvas = document.createElement('canvas');
     haloCanvas.width = 256;
     haloCanvas.height = 256;
@@ -581,18 +336,12 @@ export class MiniatureBase {
     });
     const haloMesh = new THREE.Mesh(haloGeo, this.centerNightHaloMat);
     haloMesh.rotation.x = -Math.PI / 2;
-    haloMesh.position.y = baseY + 0.515;
+    haloMesh.position.y = baseY + 0.51;
     this.dioramaGroup.add(haloMesh);
 
     this.disposables.push(
-      stoneMat,
       goldInlayMat,
-      this.snowTerraceMat,
       this.bollardGlowMat,
-      lowerStepGeo,
-      upperStepGeo,
-      goldRingGeo,
-      snowGeo,
       bolPostGeo,
       bolGlassGeo,
       bolCapGeo,
@@ -781,23 +530,13 @@ export class MiniatureBase {
     const night = THREE.MathUtils.clamp(morphProgress, 0, 1);
     this.snowMaterial.uniforms.uTime.value = elapsed;
     this.snowMaterial.uniforms.uMorph.value = night;
-    this.iceMirrorFloor.material.uniforms.uTime.value = elapsed;
-    this.iceMirrorFloor.material.uniforms.uMorph.value = night;
 
-    if (this.snowTerraceMat) {
-      this.snowTerraceMat.color.setRGB(
-        THREE.MathUtils.lerp(0.82, 0.30, night),
-        THREE.MathUtils.lerp(0.68, 0.34, night),
-        THREE.MathUtils.lerp(0.75, 0.50, night)
-      );
-    }
     if (this.bollardGlowMat) {
       this.bollardGlowMat.emissiveIntensity = THREE.MathUtils.lerp(0.85, 2.45, night);
     }
     if (this.centerNightHaloMat) {
-      // Warm cozy hearth glow on the snow both in Sunset Day (like Reference Image 1 & 2!) and Starry Night!
       this.centerNightHaloMat.opacity =
-        THREE.MathUtils.lerp(0.32, 0.58, night) + Math.sin(elapsed * 1.8) * 0.05;
+        THREE.MathUtils.lerp(0.32, 0.60, night) + Math.sin(elapsed * 1.8) * 0.05;
     }
 
     const introScale = 0.55 + 0.45 * introProgress;
@@ -807,15 +546,9 @@ export class MiniatureBase {
 
   onResize() {
     this.snowMaterial.uniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, 2);
-    const texW = Math.min(1280, Math.max(768, Math.floor(window.innerWidth * 0.85)));
-    const texH = Math.min(1280, Math.max(768, Math.floor(window.innerHeight * 0.85)));
-    this.iceMirrorFloor.getRenderTarget().setSize(texW, texH);
   }
 
   dispose() {
-    if (this.iceMirrorFloor) {
-      this.iceMirrorFloor.dispose();
-    }
     this.disposables.forEach((item) => {
       if (item && typeof item.dispose === 'function') item.dispose();
     });

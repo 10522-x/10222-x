@@ -10,8 +10,75 @@ const HAND_CONNECTIONS = [
 ];
 
 /**
+ * Adaptive One-Euro Filter (Casiez et al.):
+ * Rock-steady jitter suppression when the hand holds still,
+ * instantly ramping cutoff frequency for near-zero latency during motion!
+ */
+class OneEuroFilter {
+  constructor(minCutoff = 1.8, beta = 4.6, dCutoff = 1.2) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.xPrev = null;
+    this.dxPrev = 0;
+  }
+
+  reset(value = null) {
+    this.xPrev = value;
+    this.dxPrev = 0;
+  }
+
+  _alpha(cutoff, dt) {
+    const tau = 1.0 / (2.0 * Math.PI * Math.max(0.001, cutoff));
+    return 1.0 / (1.0 + tau / Math.max(0.001, dt));
+  }
+
+  filter(x, dt) {
+    if (this.xPrev === null) {
+      this.xPrev = x;
+      this.dxPrev = 0;
+      return x;
+    }
+    const safeDt = Math.max(0.004, Math.min(0.1, dt));
+    const dx = (x - this.xPrev) / safeDt;
+    const aD = this._alpha(this.dCutoff, safeDt);
+    const dxHat = this.dxPrev + aD * (dx - this.dxPrev);
+    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+    const aX = this._alpha(cutoff, safeDt);
+    const xHat = this.xPrev + aX * (x - this.xPrev);
+    this.xPrev = xHat;
+    this.dxPrev = dxHat;
+    return xHat;
+  }
+}
+
+function dist3D(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = (a.z || 0) - (b.z || 0);
+  return Math.hypot(dx, dy, dz);
+}
+
+function dotNormalized3D(p0, p1, p2) {
+  const ax = p1.x - p0.x;
+  const ay = p1.y - p0.y;
+  const az = (p1.z || 0) - (p0.z || 0);
+  const bx = p2.x - p1.x;
+  const by = p2.y - p1.y;
+  const bz = (p2.z || 0) - (p1.z || 0);
+  const la = Math.hypot(ax, ay, az);
+  const lb = Math.hypot(bx, by, bz);
+  if (la < 1e-6 || lb < 1e-6) return 0;
+  return (ax * bx + ay * by + az * bz) / (la * lb);
+}
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
+}
+
+/**
  * Anatomically proportioned 21-point hand landmark templates centered around palm (0, 0)
- * in normalized screen offsets, used for the no-camera Virtual Gesture Simulator.
+ * in normalized screen offsets, continuously blended in the no-camera Virtual Gesture Simulator.
  */
 const SIM_POSES = {
   open: [
@@ -21,14 +88,6 @@ const SIM_POSES = {
     [-0.02, 0.02], [-0.02, -0.10], [-0.02, -0.20], [-0.02, -0.28],
     [0.04, 0.04], [0.06, -0.08], [0.08, -0.17], [0.09, -0.25],
     [0.10, 0.07], [0.14, -0.02], [0.17, -0.10], [0.19, -0.16]
-  ],
-  neutral: [
-    [0.0, 0.23],
-    [-0.08, 0.18], [-0.14, 0.11], [-0.18, 0.04], [-0.20, -0.02],
-    [-0.07, 0.04], [-0.09, -0.06], [-0.10, -0.13], [-0.10, -0.19],
-    [-0.01, 0.02], [-0.01, -0.08], [-0.01, -0.16], [-0.01, -0.22],
-    [0.04, 0.04], [0.05, -0.06], [0.06, -0.13], [0.07, -0.19],
-    [0.09, 0.07], [0.12, -0.01], [0.14, -0.07], [0.15, -0.12]
   ],
   fist: [
     [0.0, 0.21],
@@ -49,7 +108,7 @@ const SIM_POSES = {
 };
 
 export class GestureController {
-  constructor({ videoEl, canvasEl, panelEl, statusTitleEl, statusHintEl, dotEl, simControlsEl, callbacks }) {
+  constructor({ videoEl, canvasEl, panelEl, statusTitleEl, statusHintEl, dotEl, simControlsEl, simSliderEl, callbacks }) {
     this.videoEl = videoEl;
     this.canvasEl = canvasEl;
     this.ctx = canvasEl.getContext('2d');
@@ -58,6 +117,7 @@ export class GestureController {
     this.statusHintEl = statusHintEl;
     this.dotEl = dotEl;
     this.simControlsEl = simControlsEl;
+    this.simSliderEl = simSliderEl;
     this.callbacks = callbacks;
 
     this.handLandmarker = null;
@@ -66,28 +126,37 @@ export class GestureController {
     this.mode = 'off'; // 'off' | 'camera' | 'simulated'
     this.initializing = false;
     this.lastVideoTime = -1;
+    this.lastDetectTs = 0;
 
-    // EMA low-pass filtered landmark array (21 x {x,y,z})
-    this.smoothedLandmarks = null;
-    this.emaAlpha = 0.28;
+    // Visual-only fast skeleton smoothing (keeps corner preview crisp without adding control lag!)
+    this.visualLandmarks = null;
 
-    // EMA smoothed palm center for camera orbit
-    this.palmX = 0;
-    this.palmY = 0;
+    // Adaptive One-Euro filters for zero-lag, jitter-free 60fps hand control
+    this.filterX = new OneEuroFilter(1.9, 5.4, 1.2);
+    this.filterY = new OneEuroFilter(1.9, 5.4, 1.2);
+    this.filterOpen = new OneEuroFilter(1.7, 4.4, 1.2);
+
+    // Continuous hand state (updated on camera frames & smoothly projected at 60fps!)
     this.hasHand = false;
+    this.handLostFrames = 0;
+    this.anchorX = 0;
+    this.anchorY = 0;
+    this.prevAnchorX = null;
+    this.prevAnchorY = null;
+    this.currentOpenness = 0; // Continuous [0 = fist/daytime .. 1 = wide open/starry night]
 
-    // Gesture debounce & hysteresis state
-    this.pendingPose = null;
-    this.pendingFrames = 0;
-    this.activePose = 'idle';
+    // Anti-false-positive pinch state (requires middle/ring/pinky extended!)
     this.isPinching = false;
     this.pinchHoldFrames = 0;
     this.pinchReleaseFrames = 0;
 
     // Virtual simulator state (auto-fallback when no camera)
-    this.simPose = 'neutral';
+    this.simOpenness = 0;
+    this.simTargetOpenness = 0;
     this.simPointerX = 0.5;
     this.simPointerY = 0.5;
+    this.simPrevX = null;
+    this.simPrevY = null;
     this.simTime = 0;
     this.simPinchToggle = false;
     this.simRightMouseDown = false;
@@ -111,10 +180,28 @@ export class GestureController {
       this.simButtons = [];
     }
 
+    if (this.simSliderEl) {
+      this.simSliderEl.addEventListener('input', (e) => {
+        e.stopPropagation();
+        if (this.mode !== 'simulated') return;
+        const val = clamp01(parseFloat(e.target.value) / 100);
+        this._setSimulatedOpenness(val);
+      });
+      this.simSliderEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    }
+
     this._onSimPointerMove = (e) => {
       if (this.mode !== 'simulated') return;
-      this.simPointerX = Math.max(0.08, Math.min(0.92, e.clientX / Math.max(1, window.innerWidth)));
-      this.simPointerY = Math.max(0.12, Math.min(0.88, e.clientY / Math.max(1, window.innerHeight)));
+      this.simPointerX = Math.max(0.04, Math.min(0.96, e.clientX / Math.max(1, window.innerWidth)));
+      this.simPointerY = Math.max(0.06, Math.min(0.94, e.clientY / Math.max(1, window.innerHeight)));
+    };
+
+    this._onSimWheel = (e) => {
+      if (this.mode !== 'simulated' || this.isPinching) return;
+      // Smooth continuous scroll-to-open/close hand in no-camera demo mode!
+      e.preventDefault();
+      const step = -Math.sign(e.deltaY) * 0.085;
+      this._setSimulatedOpenness(clamp01(this.simTargetOpenness + step));
     };
 
     this._onSimMouseDown = (e) => {
@@ -159,11 +246,34 @@ export class GestureController {
     };
 
     window.addEventListener('pointermove', this._onSimPointerMove);
+    window.addEventListener('wheel', this._onSimWheel, { passive: false });
     window.addEventListener('mousedown', this._onSimMouseDown);
     window.addEventListener('mouseup', this._onSimMouseUp);
     window.addEventListener('contextmenu', this._onSimContextMenu);
     window.addEventListener('keydown', this._onSimKeyDown);
     window.addEventListener('keyup', this._onSimKeyUp);
+  }
+
+  _setSimulatedOpenness(val) {
+    if (this.simPinchToggle || this.isPinching) {
+      this.simPinchToggle = false;
+      this._syncSimPinch();
+    }
+    this.simTargetOpenness = clamp01(val);
+    if (this.simSliderEl) {
+      this.simSliderEl.value = String(Math.round(this.simTargetOpenness * 100));
+    }
+    this._updateSimButtonHighlights();
+  }
+
+  syncExternalMorph(morphVal) {
+    if (this.mode === 'simulated') {
+      this.simTargetOpenness = clamp01(morphVal);
+      if (this.simSliderEl) {
+        this.simSliderEl.value = String(Math.round(this.simTargetOpenness * 100));
+      }
+      this._updateSimButtonHighlights();
+    }
   }
 
   _triggerSimAction(pose) {
@@ -173,21 +283,10 @@ export class GestureController {
       return;
     }
 
-    // Release pinch if switching to open/fist
-    if (this.simPinchToggle || this.isPinching) {
-      this.simPinchToggle = false;
-      this._syncSimPinch();
-    }
-
-    this.simPose = pose;
-    this._updateSimButtonHighlights();
-
     if (pose === 'open') {
-      this._setStatus('虚拟手势 · 五指张开', '星尘与照片墙舒展为星海');
-      if (this.callbacks.onMorphCommand) this.callbacks.onMorphCommand(1);
+      this._setSimulatedOpenness(1);
     } else if (pose === 'fist') {
-      this._setStatus('虚拟手势 · 握拳合拢', '星海汇聚点亮鎏金圣诞树');
-      if (this.callbacks.onMorphCommand) this.callbacks.onMorphCommand(0);
+      this._setSimulatedOpenness(0);
     }
   }
 
@@ -197,12 +296,12 @@ export class GestureController {
 
     this.isPinching = shouldPinch;
     if (shouldPinch) {
-      this.simPose = 'pinch';
       this._setStatus('虚拟手势 · 捏合赏图', '松开右键/3键或再点捏合返回');
       if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(true);
     } else {
-      this.simPose = 'neutral';
-      this._setStatus('虚拟手势 · 环视导航', '移鼠环视 · 1张开 · 2握拳 · 3/右键捏合');
+      this.simPrevX = null;
+      this.simPrevY = null;
+      this._setStatus('虚拟手势 · 自由环视', '移鼠360°跟手转 · 滚轮/滑块调张开大小');
       if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(false);
     }
     this._updateSimButtonHighlights();
@@ -215,15 +314,19 @@ export class GestureController {
     this.simRightMouseDown = false;
     this.simKey3Down = false;
     this.isPinching = false;
-    this.simPose = 'neutral';
-    this._setStatus('虚拟手势 · 环视导航', '移鼠环视 · 1张开 · 2握拳 · 3/右键捏合');
+    this.simPrevX = null;
+    this.simPrevY = null;
+    this._setStatus('虚拟手势 · 自由环视', '移鼠360°跟手转 · 滚轮/滑块调张开大小');
     this._updateSimButtonHighlights();
   }
 
   _updateSimButtonHighlights() {
     this.simButtons.forEach((btn) => {
       const p = btn.getAttribute('data-sim-pose');
-      const active = p === 'pinch' ? this.isPinching : !this.isPinching && this.simPose === p;
+      let active = false;
+      if (p === 'pinch') active = this.isPinching;
+      else if (p === 'fist') active = !this.isPinching && this.simTargetOpenness <= 0.12;
+      else if (p === 'open') active = !this.isPinching && this.simTargetOpenness >= 0.88;
       btn.classList.toggle('is-active', active);
     });
   }
@@ -235,6 +338,30 @@ export class GestureController {
       return false;
     }
     return this.start();
+  }
+
+  async _createLandmarker(vision) {
+    const modelUrl =
+      'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+    try {
+      return await HandLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: modelUrl, delegate: 'GPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+        minHandDetectionConfidence: 0.55,
+        minHandPresenceConfidence: 0.48,
+        minTrackingConfidence: 0.45
+      });
+    } catch {
+      return await HandLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: modelUrl, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+        minHandDetectionConfidence: 0.55,
+        minHandPresenceConfidence: 0.48,
+        minTrackingConfidence: 0.45
+      });
+    }
   }
 
   async start() {
@@ -250,47 +377,47 @@ export class GestureController {
       }
 
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 320, height: 240, facingMode: 'user' },
+        video: {
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { ideal: 60, min: 30 },
+          facingMode: 'user'
+        },
         audio: false
       });
       this.videoEl.srcObject = this.stream;
       await this.videoEl.play();
 
-      this._setStatus('加载手势模型中...', '正在初始化隔空识别引擎');
+      this._setStatus('加载手势模型中...', '正在初始化低延迟3D识别引擎');
 
       if (!this.handLandmarker) {
         const vision = await FilesetResolver.forVisionTasks('./mediapipe/wasm');
-        this.handLandmarker = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath:
-              'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
-            delegate: 'GPU'
-          },
-          runningMode: 'VIDEO',
-          numHands: 1,
-          minHandDetectionConfidence: 0.58,
-          minHandPresenceConfidence: 0.55,
-          minTrackingConfidence: 0.55
-        });
+        this.handLandmarker = await this._createLandmarker(vision);
       }
 
       this.active = true;
       this.mode = 'camera';
-      this.smoothedLandmarks = null;
+      this.visualLandmarks = null;
       this.hasHand = false;
-      this._setStatus('手势已就绪', '张开星海 · 握拳聚树 · 捏合赏图');
+      this.handLostFrames = 0;
+      this.prevAnchorX = null;
+      this.prevAnchorY = null;
+      this.lastVideoTime = -1;
+      this.lastDetectTs = performance.now();
+      this.filterX.reset();
+      this.filterY.reset();
+      this.filterOpen.reset();
+
+      this._setStatus('手势已就绪', '握拳白天 · 自由跟手转视角 · 张开渐变星海');
       if (this.callbacks.onStateChange) this.callbacks.onStateChange(true, 'camera');
       return true;
     } catch (err) {
-      // Clean up any partial stream before falling back
       if (this.stream) {
         this.stream.getTracks().forEach((track) => track.stop());
         this.stream = null;
       }
       this.videoEl.srcObject = null;
 
-      // If user explicitly denied permission, notify & stay in mouse mode;
-      // if no camera hardware or model unavailable, enter Virtual Gesture Demo Mode!
       if (err && err.name === 'NotAllowedError') {
         this.stop();
         if (this.callbacks.onError) {
@@ -310,24 +437,32 @@ export class GestureController {
     this.active = true;
     this.mode = 'simulated';
     this.hasHand = true;
-    this.smoothedLandmarks = null;
-    this.simPose = 'neutral';
+    this.visualLandmarks = null;
+    this.simOpenness = 0;
+    this.simTargetOpenness = 0;
+    this.currentOpenness = 0;
+    this.simPrevX = null;
+    this.simPrevY = null;
     this.simPinchToggle = false;
     this.simRightMouseDown = false;
     this.simKey3Down = false;
     this.isPinching = false;
-    this.palmX = 0;
-    this.palmY = 0;
+    this.filterX.reset();
+    this.filterY.reset();
+    this.filterOpen.reset(0);
+
+    if (this.simSliderEl) this.simSliderEl.value = '0';
 
     this.panelEl.classList.remove('hidden');
     if (this.simControlsEl) this.simControlsEl.classList.remove('hidden');
     this.dotEl.classList.add('active');
-    this._setStatus('虚拟手势演示模式', '移鼠环视 · 1张开 · 2握拳 · 3/右键捏合');
+    this._setStatus('虚拟手势 · 握拳白天', '移鼠自由转视角 · 滚轮/滑块控制张开度');
     this._updateSimButtonHighlights();
 
     if (this.callbacks.onStateChange) this.callbacks.onStateChange(true, 'simulated');
+    if (this.callbacks.onHandPresence) this.callbacks.onHandPresence(true);
     if (this.callbacks.onError) {
-      this.callbacks.onError('未检测到摄像头，已自动开启「虚拟手势演示模式」');
+      this.callbacks.onError('未检测到摄像头，已开启「虚拟手势模拟」：移鼠跟手转视角，滚轮调张开度');
     }
   }
 
@@ -335,7 +470,11 @@ export class GestureController {
     this.active = false;
     this.mode = 'off';
     this.hasHand = false;
-    this.smoothedLandmarks = null;
+    this.visualLandmarks = null;
+    this.prevAnchorX = null;
+    this.prevAnchorY = null;
+    this.simPrevX = null;
+    this.simPrevY = null;
     this.simPinchToggle = false;
     this.simRightMouseDown = false;
     this.simKey3Down = false;
@@ -353,6 +492,7 @@ export class GestureController {
     this.panelEl.classList.add('hidden');
     if (this.simControlsEl) this.simControlsEl.classList.add('hidden');
     this.dotEl.classList.remove('active');
+    if (this.callbacks.onHandPresence) this.callbacks.onHandPresence(false);
     if (this.callbacks.onStateChange) this.callbacks.onStateChange(false, 'off');
   }
 
@@ -371,75 +511,286 @@ export class GestureController {
 
     if (!this.handLandmarker || this.videoEl.readyState < 2) return;
 
-    const nowMs = performance.now();
-    if (this.videoEl.currentTime === this.lastVideoTime) return;
-    this.lastVideoTime = this.videoEl.currentTime;
+    // 1. Run MediaPipe inference whenever a new webcam frame arrives
+    if (this.videoEl.currentTime !== this.lastVideoTime) {
+      this.lastVideoTime = this.videoEl.currentTime;
+      const nowMs = performance.now();
+      const detectDt = Math.max(0.008, Math.min(0.1, (nowMs - this.lastDetectTs) / 1000));
+      this.lastDetectTs = nowMs;
 
-    const result = this.handLandmarker.detectForVideo(this.videoEl, nowMs);
-    const rawLandmarks = result.landmarks && result.landmarks[0];
+      const result = this.handLandmarker.detectForVideo(this.videoEl, nowMs);
+      const rawLandmarks = result.landmarks && result.landmarks[0];
+      const worldLandmarks = result.worldLandmarks && result.worldLandmarks[0];
 
-    this.ctx.clearRect(0, 0, this.canvasEl.width, this.canvasEl.height);
+      this.ctx.clearRect(0, 0, this.canvasEl.width, this.canvasEl.height);
 
-    if (!rawLandmarks || rawLandmarks.length < 21) {
-      this.hasHand = false;
-      this.dotEl.classList.remove('active');
-      this._setStatus('等待手掌入镜', '张开星海 · 握拳聚树 · 捏合赏图');
-      if (this.isPinching) {
+      if (!rawLandmarks || rawLandmarks.length < 21) {
+        this.handLostFrames++;
+        // Brief grace window (3 frames ~90ms) prevents brief motion-blur glitches from dropping tracking
+        if (this.handLostFrames >= 3) {
+          if (this.hasHand) {
+            this.hasHand = false;
+            this.prevAnchorX = null;
+            this.prevAnchorY = null;
+            this.filterX.reset();
+            this.filterY.reset();
+            this.dotEl.classList.remove('active');
+            this._setStatus('等待手掌入镜', '握拳白天自由转视角 · 张开渐变星海');
+            if (this.callbacks.onHandPresence) this.callbacks.onHandPresence(false);
+          }
+          if (this.isPinching && this.handLostFrames >= 6) {
+            this.isPinching = false;
+            this.pinchReleaseFrames = 0;
+            if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(false);
+          }
+        }
+      } else {
+        this.handLostFrames = 0;
+        const justEntered = !this.hasHand;
+        if (justEntered) {
+          this.hasHand = true;
+          this.prevAnchorX = null;
+          this.prevAnchorY = null;
+          this.filterX.reset();
+          this.filterY.reset();
+          this.dotEl.classList.add('active');
+          if (this.callbacks.onHandPresence) this.callbacks.onHandPresence(true);
+        }
+
+        this._updateVisualLandmarks(rawLandmarks, Math.min(0.68, detectDt * 22));
+        this._analyzeCameraHand(rawLandmarks, worldLandmarks || rawLandmarks, detectDt);
+        this._drawSkeleton(this.visualLandmarks, false);
+        this._drawOpennessGauge(this.currentOpenness);
+      }
+    }
+
+    // 2. Smooth 60fps edge-glide assist when hand comfortably nears frame left/right edge
+    //    (allows effortless infinite 360° orbiting even within a fixed webcam FOV!)
+    if (this.hasHand && !this.isPinching && Math.abs(this.anchorX) > 0.62) {
+      const excess = (Math.abs(this.anchorX) - 0.62) / 0.38;
+      const edgeYaw = -Math.sign(this.anchorX) * excess * excess * 1.45 * delta;
+      if (this.callbacks.onOrbitDelta) {
+        this.callbacks.onOrbitDelta(edgeYaw, 0);
+      }
+    }
+  }
+
+  /**
+   * 3D Rotation-Invariant Hand Openness + Free 360° Direct Hand-Following Orbit + Pinch Guard
+   */
+  _analyzeCameraHand(normLm, metricLm, dt) {
+    const wrist = metricLm[0];
+    const palmScale = Math.max(
+      0.04,
+      dist3D(wrist, metricLm[9]),
+      dist3D(wrist, metricLm[5]),
+      dist3D(metricLm[5], metricLm[17])
+    );
+
+    // 1. Per-finger 3D curl & reach openness (invariant to camera tilt & distance!)
+    const fingers = [
+      [5, 6, 7, 8],   // Index
+      [9, 10, 11, 12], // Middle
+      [13, 14, 15, 16], // Ring
+      [17, 18, 19, 20]  // Pinky
+    ];
+
+    const fOpen = fingers.map(([mcp, pip, dip, tip]) => {
+      const cos1 = dotNormalized3D(metricLm[mcp], metricLm[pip], metricLm[dip]);
+      const cos2 = dotNormalized3D(metricLm[pip], metricLm[dip], metricLm[tip]);
+      const curlCos = cos1 * 0.58 + cos2 * 0.42;
+      const angleScore = clamp01((curlCos - 0.14) / (0.86 - 0.14));
+
+      const tipReach = dist3D(metricLm[tip], wrist) / palmScale;
+      const reachScore = clamp01((tipReach - 0.98) / (1.82 - 0.98));
+
+      return angleScore * 0.64 + reachScore * 0.36;
+    });
+
+    const otherThreeAvg = (fOpen[1] + fOpen[2] + fOpen[3]) / 3.0;
+
+    // 2. Zero-false-positive Pinch detection:
+    //    ONLY triggers when thumb+index touch WHILE middle/ring/pinky are clearly open!
+    //    (A closed fist has otherThreeAvg < 0.25, so a fist can NEVER falsely trigger pinch!)
+    const pinchDist = dist3D(metricLm[4], metricLm[8]) / palmScale;
+    const pinchCandidate = pinchDist < 0.34 && otherThreeAvg > 0.50;
+    const pinchExit = pinchDist > 0.48 || otherThreeAvg < 0.34;
+
+    if (!this.isPinching) {
+      if (pinchCandidate) {
+        this.pinchHoldFrames++;
+        if (this.pinchHoldFrames >= 3) {
+          this.isPinching = true;
+          this.pinchHoldFrames = 0;
+          this.pinchReleaseFrames = 0;
+          this._setStatus('捏合特写 · 赏图', '松开手指恢复自由环视');
+          if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(true);
+        }
+      } else {
+        this.pinchHoldFrames = Math.max(0, this.pinchHoldFrames - 1);
+      }
+    } else {
+      if (pinchExit) {
         this.pinchReleaseFrames++;
-        if (this.pinchReleaseFrames > 8) {
+        if (this.pinchReleaseFrames >= 2) {
           this.isPinching = false;
           this.pinchReleaseFrames = 0;
+          this.prevAnchorX = null;
+          this.prevAnchorY = null;
+          this._setStatus('已松开特写', '握拳白天 · 张开手掌渐变星海');
           if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(false);
         }
+      } else {
+        this.pinchReleaseFrames = 0;
       }
       return;
     }
 
-    this.hasHand = true;
-    this.dotEl.classList.add('active');
+    // 3. Continuous Analog Hand-Openness [0 = Fist/Daytime .. 1 = Wide-Open Palm/Starry Night]
+    const avg4 = (fOpen[0] + fOpen[1] + fOpen[2] + fOpen[3]) * 0.25;
+    const thumbReach = dist3D(metricLm[4], metricLm[17]) / palmScale;
+    const thumbCos = dotNormalized3D(metricLm[2], metricLm[3], metricLm[4]);
+    const thumbOpen = clamp01((thumbReach - 0.84) / 0.82) * 0.65 + clamp01((thumbCos - 0.35) / 0.56) * 0.35;
 
-    this._smoothAndSetLandmarks(rawLandmarks, this.emaAlpha);
-    this._drawSkeleton(this.smoothedLandmarks, false);
-    this._analyzeGestures(this.smoothedLandmarks, delta);
+    // Inter-finger fan spread (how wide fingertips fan apart when stretching open)
+    const fanSpan =
+      (dist3D(metricLm[8], metricLm[12]) +
+        dist3D(metricLm[12], metricLm[16]) +
+        dist3D(metricLm[16], metricLm[20])) /
+      (3.0 * palmScale);
+    const fanScore = clamp01((fanSpan - 0.22) / 0.34);
+
+    const rawOpen = avg4 * 0.64 + thumbOpen * 0.16 + avg4 * fanScore * 0.20;
+
+    // Calibrate clean fist-to-daytime floor (<= 0.22 -> exact 0.0 Daytime)
+    // and full stretched-palm ceiling (>= 0.90 -> exact 1.0 Starry Night Nebula)
+    const linOpen = clamp01((rawOpen - 0.22) / (0.90 - 0.22));
+    const shapedOpen = linOpen * 0.78 + linOpen * linOpen * (3.0 - 2.0 * linOpen) * 0.22;
+
+    this.currentOpenness = clamp01(this.filterOpen.filter(shapedOpen, dt));
+    const isFist = this.currentOpenness <= 0.04;
+
+    if (this.callbacks.onOpennessChange) {
+      this.callbacks.onOpennessChange(this.currentOpenness, isFist);
+    }
+
+    const pct = Math.round(this.currentOpenness * 100);
+    if (isFist) {
+      this._setStatus('握拳 · 白天聚树', '上下左右自由跟手转换视角');
+    } else if (this.currentOpenness >= 0.92) {
+      this._setStatus('五指舒展 · 星海全开', '自由环视星海 · 合拢手指回归白天');
+    } else {
+      this._setStatus(`手掌张开 · ${pct}%`, '随手掌张合连续渐变昼夜与星尘');
+    }
+
+    // 4. Stable 4-Point Palm Centroid -> Direct 360° Free Hand-Following Orbit (X + Y!)
+    //    Using wrist + index/middle/pinky knuckles stays rock-steady even while opening/closing fingers!
+    const rawCx = (normLm[0].x + normLm[5].x + normLm[9].x + normLm[17].x) * 0.25;
+    const rawCy = (normLm[0].y + normLm[5].y + normLm[9].y + normLm[17].y) * 0.25;
+
+    const mirroredX = (0.5 - rawCx) * 2.0; // Right hand movement -> positive X
+    const normY = (rawCy - 0.5) * 2.0;     // Downward hand movement -> positive Y
+
+    this.anchorX = this.filterX.filter(mirroredX, dt);
+    this.anchorY = this.filterY.filter(normY, dt);
+
+    if (this.prevAnchorX !== null && this.prevAnchorY !== null) {
+      const dx = this.anchorX - this.prevAnchorX;
+      const dy = this.anchorY - this.prevAnchorY;
+      const stepDist = Math.hypot(dx, dy);
+
+      // Ignore sub-pixel sensor micro-noise (< 0.0022) and reject impossible teleport spikes (> 0.65)
+      if (stepDist > 0.0022 && stepDist < 0.65) {
+        // Direct 1:1 natural hand-drag feel across FULL horizontal 360° + FULL vertical elevation!
+        const deltaTheta = -dx * 2.65;
+        const deltaPhi = -dy * 1.45;
+        if (this.callbacks.onOrbitDelta) {
+          this.callbacks.onOrbitDelta(deltaTheta, deltaPhi);
+        }
+      }
+    }
+
+    this.prevAnchorX = this.anchorX;
+    this.prevAnchorY = this.anchorY;
   }
 
   _updateSimulated(delta) {
     this.simTime += delta;
-    const template = SIM_POSES[this.simPose] || SIM_POSES.neutral;
 
-    // Gentle organic floating & palm position mapped from pointer (mirrored like webcam)
-    const cx = 1.0 - (0.24 + this.simPointerX * 0.52);
-    const cy = 0.28 + this.simPointerY * 0.44 + Math.sin(this.simTime * 2.1) * 0.012;
+    // Smooth continuous blend of simulated openness [0 .. 1]
+    this.simOpenness += (this.simTargetOpenness - this.simOpenness) * (1.0 - Math.exp(-delta * 10.0));
+    this.currentOpenness = clamp01(this.simOpenness);
 
-    const targetLandmarks = template.map(([ox, oy], idx) => {
-      const micro = Math.sin(this.simTime * 2.4 + idx * 0.45) * 0.004;
-      return {
+    const cx = 1.0 - (0.20 + this.simPointerX * 0.60);
+    const cy = 0.24 + this.simPointerY * 0.52 + Math.sin(this.simTime * 2.0) * 0.008;
+
+    const targetLandmarks = [];
+    for (let i = 0; i < 21; i++) {
+      let ox;
+      let oy;
+      if (this.isPinching) {
+        ox = SIM_POSES.pinch[i][0];
+        oy = SIM_POSES.pinch[i][1];
+      } else {
+        const f = SIM_POSES.fist[i];
+        const o = SIM_POSES.open[i];
+        ox = f[0] + (o[0] - f[0]) * this.currentOpenness;
+        oy = f[1] + (o[1] - f[1]) * this.currentOpenness;
+      }
+      const micro = Math.sin(this.simTime * 2.2 + i * 0.45) * 0.003;
+      targetLandmarks.push({
         x: cx + ox * 0.92 + micro,
         y: cy + oy * 0.95 + micro * 0.8,
         z: 0
-      };
-    });
+      });
+    }
 
-    this._smoothAndSetLandmarks(targetLandmarks, Math.min(0.32, delta * 11));
+    this._updateVisualLandmarks(targetLandmarks, Math.min(0.6, delta * 18));
 
     this.ctx.clearRect(0, 0, this.canvasEl.width, this.canvasEl.height);
     this._drawSimulatedBackdrop();
-    this._drawSkeleton(this.smoothedLandmarks, true);
+    this._drawSkeleton(this.visualLandmarks, true);
+    this._drawOpennessGauge(this.currentOpenness);
 
     if (this.isPinching) return;
 
-    // Smooth palm orbit driven by virtual palm center
-    const normX = (this.simPointerX - 0.5) * 2.0; // [-1, 1]
-    const normY = (this.simPointerY - 0.5) * 2.0;
-    this.palmX += (normX - this.palmX) * 0.16;
-    this.palmY += (normY - this.palmY) * 0.16;
-
-    const deadzoneX = Math.abs(this.palmX) < 0.16 ? 0 : (this.palmX - Math.sign(this.palmX) * 0.16) / 0.84;
-    const clampedY = Math.max(-1, Math.min(1, this.palmY));
-
-    if (this.callbacks.onPalmMove) {
-      this.callbacks.onPalmMove(deadzoneX, clampedY, delta);
+    if (this.callbacks.onOpennessChange) {
+      this.callbacks.onOpennessChange(this.currentOpenness, this.currentOpenness <= 0.04);
     }
+
+    const pct = Math.round(this.currentOpenness * 100);
+    if (this.currentOpenness <= 0.04) {
+      this._setStatus('虚拟手势 · 握拳白天', '移鼠360°自由转视角 · 滚轮/滑块调张开度');
+    } else if (this.currentOpenness >= 0.92) {
+      this._setStatus('虚拟手势 · 星海全开', '移鼠360°自由转视角 · 滚轮/2键回归白天');
+    } else {
+      this._setStatus(`虚拟手势 · 张开 ${pct}%`, '随手掌张合连续渐变昼夜与星尘');
+    }
+
+    // Direct free-follow mouse-hand orbit in ALL directions (X + Y + gentle 360° edge glide!)
+    const normX = (this.simPointerX - 0.5) * 2.0;
+    const normY = (this.simPointerY - 0.5) * 2.0;
+    this.anchorX = this.filterX.filter(normX, delta);
+    this.anchorY = this.filterY.filter(normY, delta);
+
+    if (this.simPrevX !== null && this.simPrevY !== null) {
+      const dx = this.anchorX - this.simPrevX;
+      const dy = this.anchorY - this.simPrevY;
+      let deltaTheta = -dx * 2.4;
+      const deltaPhi = -dy * 1.25;
+
+      if (Math.abs(this.anchorX) > 0.72) {
+        const excess = (Math.abs(this.anchorX) - 0.72) / 0.28;
+        deltaTheta -= Math.sign(this.anchorX) * excess * excess * 1.2 * delta;
+      }
+
+      if (this.callbacks.onOrbitDelta) {
+        this.callbacks.onOrbitDelta(deltaTheta, deltaPhi);
+      }
+    }
+
+    this.simPrevX = this.anchorX;
+    this.simPrevY = this.anchorY;
   }
 
   _drawSimulatedBackdrop() {
@@ -448,12 +799,11 @@ export class GestureController {
     const ctx = this.ctx;
 
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, 8, w * 0.5, h * 0.5, w * 0.62);
-    grad.addColorStop(0, 'rgba(20, 62, 52, 0.34)');
-    grad.addColorStop(1, 'rgba(3, 10, 14, 0.08)');
+    grad.addColorStop(0, 'rgba(34, 48, 72, 0.36)');
+    grad.addColorStop(1, 'rgba(8, 12, 22, 0.12)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle targeting crosshair at center
     ctx.strokeStyle = 'rgba(232, 198, 130, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -465,110 +815,40 @@ export class GestureController {
     ctx.stroke();
   }
 
-  _smoothAndSetLandmarks(rawLandmarks, alpha) {
-    if (!this.smoothedLandmarks) {
-      this.smoothedLandmarks = rawLandmarks.map((pt) => ({ x: pt.x, y: pt.y, z: pt.z || 0 }));
-      return;
-    }
-    for (let i = 0; i < 21; i++) {
-      this.smoothedLandmarks[i].x += (rawLandmarks[i].x - this.smoothedLandmarks[i].x) * alpha;
-      this.smoothedLandmarks[i].y += (rawLandmarks[i].y - this.smoothedLandmarks[i].y) * alpha;
-      this.smoothedLandmarks[i].z += ((rawLandmarks[i].z || 0) - this.smoothedLandmarks[i].z) * alpha;
-    }
+  _drawOpennessGauge(openness) {
+    const w = this.canvasEl.width;
+    const h = this.canvasEl.height;
+    const ctx = this.ctx;
+    const pad = 12;
+    const barW = w - pad * 2;
+    const barH = 3.5;
+    const y = h - 10;
+
+    ctx.fillStyle = 'rgba(255, 245, 230, 0.16)';
+    ctx.beginPath();
+    ctx.roundRect(pad, y, barW, barH, 2);
+    ctx.fill();
+
+    const fillW = Math.max(4, barW * clamp01(openness));
+    const grad = ctx.createLinearGradient(pad, 0, pad + barW, 0);
+    grad.addColorStop(0, '#ffd4a3');
+    grad.addColorStop(1, '#9cc2ff');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(pad, y, fillW, barH, 2);
+    ctx.fill();
   }
 
-  _analyzeGestures(lm, delta) {
-    const wrist = lm[0];
-    const palmCenter = lm[9];
-    const handScale = Math.max(0.06, Math.hypot(palmCenter.x - wrist.x, palmCenter.y - wrist.y));
-
-    const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / handScale;
-    const pinchEnterThresh = 0.36;
-    const pinchExitThresh = 0.52;
-
-    if (!this.isPinching) {
-      if (pinchDist < pinchEnterThresh) {
-        this.pinchHoldFrames++;
-        if (this.pinchHoldFrames >= 5) {
-          this.isPinching = true;
-          this.pinchHoldFrames = 0;
-          this.pinchReleaseFrames = 0;
-          this._setStatus('捏合特写 · 赏图', '松开手指返回星空');
-          if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(true);
-        }
-      } else {
-        this.pinchHoldFrames = Math.max(0, this.pinchHoldFrames - 1);
-      }
-    } else {
-      if (pinchDist > pinchExitThresh) {
-        this.pinchReleaseFrames++;
-        if (this.pinchReleaseFrames >= 5) {
-          this.isPinching = false;
-          this.pinchReleaseFrames = 0;
-          this._setStatus('已松开照片', '移动手掌自由环视');
-          if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(false);
-        }
-      } else {
-        this.pinchReleaseFrames = 0;
-      }
+  _updateVisualLandmarks(rawLandmarks, alpha) {
+    if (!this.visualLandmarks) {
+      this.visualLandmarks = rawLandmarks.map((pt) => ({ x: pt.x, y: pt.y, z: pt.z || 0 }));
       return;
     }
-
-    const fingerPairs = [
-      [8, 6],
-      [12, 10],
-      [16, 14],
-      [20, 18]
-    ];
-
-    let extendedCount = 0;
-    let curledCount = 0;
-    for (const [tipIdx, pipIdx] of fingerPairs) {
-      const tipDist = Math.hypot(lm[tipIdx].x - wrist.x, lm[tipIdx].y - wrist.y) / handScale;
-      const pipDist = Math.hypot(lm[pipIdx].x - wrist.x, lm[pipIdx].y - wrist.y) / handScale;
-      if (tipDist > pipDist * 1.18 && tipDist > 1.38) extendedCount++;
-      else if (tipDist < pipDist * 1.06 || tipDist < 1.15) curledCount++;
-    }
-
-    const thumbSpread = Math.hypot(lm[4].x - lm[17].x, lm[4].y - lm[17].y) / handScale;
-    const isOpenPalm = extendedCount >= 4 && thumbSpread > 1.05;
-    const isClosedFist = curledCount >= 4 && thumbSpread < 0.95;
-
-    const detectedPose = isOpenPalm ? 'open' : isClosedFist ? 'fist' : 'neutral';
-
-    if (detectedPose !== 'neutral') {
-      if (detectedPose === this.pendingPose) {
-        this.pendingFrames++;
-        if (this.pendingFrames === 8 && detectedPose !== this.activePose) {
-          this.activePose = detectedPose;
-          if (detectedPose === 'open') {
-            this._setStatus('五指张开 · 星海态', '星尘与照片墙舒展悬浮');
-            if (this.callbacks.onMorphCommand) this.callbacks.onMorphCommand(1);
-          } else if (detectedPose === 'fist') {
-            this._setStatus('握拳合拢 · 聚树态', '星光汇聚点亮圣诞树');
-            if (this.callbacks.onMorphCommand) this.callbacks.onMorphCommand(0);
-          }
-        }
-      } else {
-        this.pendingPose = detectedPose;
-        this.pendingFrames = 1;
-      }
-    } else {
-      this.pendingFrames = 0;
-      this._setStatus('手掌导航中', '左右上下轻移旋转视角');
-    }
-
-    const mirroredX = (0.5 - palmCenter.x) * 2.0;
-    const normY = (palmCenter.y - 0.5) * 2.0;
-
-    this.palmX += (mirroredX - this.palmX) * 0.22;
-    this.palmY += (normY - this.palmY) * 0.22;
-
-    const deadzoneX = Math.abs(this.palmX) < 0.14 ? 0 : (this.palmX - Math.sign(this.palmX) * 0.14) / 0.86;
-    const clampedY = Math.max(-1, Math.min(1, this.palmY));
-
-    if (this.callbacks.onPalmMove) {
-      this.callbacks.onPalmMove(deadzoneX, clampedY, delta);
+    const a = clamp01(alpha);
+    for (let i = 0; i < 21; i++) {
+      this.visualLandmarks[i].x += (rawLandmarks[i].x - this.visualLandmarks[i].x) * a;
+      this.visualLandmarks[i].y += (rawLandmarks[i].y - this.visualLandmarks[i].y) * a;
+      this.visualLandmarks[i].z += ((rawLandmarks[i].z || 0) - this.visualLandmarks[i].z) * a;
     }
   }
 
@@ -582,9 +862,9 @@ export class GestureController {
     ctx.strokeStyle = this.isPinching
       ? 'rgba(255, 196, 118, 0.96)'
       : isSimulated
-      ? 'rgba(232, 198, 130, 0.84)'
-      : 'rgba(232, 198, 130, 0.72)';
-    ctx.lineWidth = isSimulated ? 1.85 : 1.6;
+      ? 'rgba(232, 198, 130, 0.86)'
+      : 'rgba(232, 198, 130, 0.78)';
+    ctx.lineWidth = isSimulated ? 1.85 : 1.65;
     ctx.lineCap = 'round';
     ctx.beginPath();
     for (const [a, b] of HAND_CONNECTIONS) {
@@ -595,7 +875,6 @@ export class GestureController {
     }
     ctx.stroke();
 
-    // Pinch glow ring between thumb & index when pinching
     if (this.isPinching) {
       const p4 = toPt(lm[4]);
       const p8 = toPt(lm[8]);
@@ -615,7 +894,7 @@ export class GestureController {
       const isPinchTip = i === 4 || i === 8;
       ctx.fillStyle = isPinchTip ? '#FFB86C' : '#F6E3B4';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, isPinchTip ? 3.5 : 2.2, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, isPinchTip ? 3.4 : 2.1, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -623,6 +902,7 @@ export class GestureController {
   dispose() {
     this.stop();
     window.removeEventListener('pointermove', this._onSimPointerMove);
+    window.removeEventListener('wheel', this._onSimWheel);
     window.removeEventListener('mousedown', this._onSimMouseDown);
     window.removeEventListener('mouseup', this._onSimMouseUp);
     window.removeEventListener('contextmenu', this._onSimContextMenu);

@@ -34,12 +34,27 @@
       </div>
       <div class="gesture-meta">
         <span id="gesture-status-title" class="gesture-status-title">手势识别中</span>
-        <span id="gesture-status-hint" class="gesture-status-hint">张开星海 · 握拳聚树 · 捏合赏图</span>
+        <span id="gesture-status-hint" class="gesture-status-hint">握拳白天 · 自由跟手转视角 · 张开渐变星海</span>
       </div>
       <div id="gesture-sim-controls" class="gesture-sim-controls hidden" aria-label="虚拟手势控制">
-        <button type="button" class="sim-pill" data-sim-pose="open" title="快捷键 1：五指张开（星海态）">张开</button>
-        <button type="button" class="sim-pill" data-sim-pose="fist" title="快捷键 2：握拳合拢（聚树态）">握拳</button>
-        <button type="button" class="sim-pill" data-sim-pose="pinch" title="快捷键 3 或按住右键：捏合特写">捏合</button>
+        <div class="sim-slider-row">
+          <span class="sim-slider-label">握拳</span>
+          <input
+            id="gesture-openness-slider"
+            class="sim-slider"
+            type="range"
+            min="0"
+            max="100"
+            value="0"
+            aria-label="手掌张开程度"
+          />
+          <span class="sim-slider-label">张开</span>
+        </div>
+        <div class="sim-pill-row">
+          <button type="button" class="sim-pill" data-sim-pose="fist" title="快捷键 2：握拳（白天聚树）">握拳</button>
+          <button type="button" class="sim-pill" data-sim-pose="open" title="快捷键 1：五指张开（星海全开）">张开</button>
+          <button type="button" class="sim-pill" data-sim-pose="pinch" title="快捷键 3 或按住右键：捏合特写">捏合</button>
+        </div>
       </div>
     </aside>
 

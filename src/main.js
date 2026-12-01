@@ -19,9 +19,11 @@ class LumiereChristmasApp {
     this.pointerDownPos = { x: 0, y: 0 };
 
     // Animation state
-    this.targetMorph = 0; // 0 = Tree State, 1 = Nebula State
+    this.targetMorph = 0; // 0 = Daytime Tree State, 1 = Starry Night Nebula State
     this.currentMorph = 0;
     this.morphVelocity = 0;
+    this.morphControlMode = 'discrete'; // 'discrete' (button/Space spring) | 'continuous' (real-time hand openness)
+    this.lastAudioZone = 'day';
     // Start fully revealed (intro curtain handles the gentle opening fade—never shrink tree boughs to a pole!)
     this.introProgress = 1;
     this.elapsed = 0;
@@ -61,7 +63,7 @@ class LumiereChristmasApp {
       onClosePhoto: () => this._dismissFocusedPhoto()
     });
 
-    // 5. MediaPipe Hand Gesture Controller (with EMA smoothing, debounce & no-camera virtual demo mode)
+    // 5. MediaPipe Hand Gesture Controller (One-Euro zero-lag tracking + continuous openness + 360° free orbit)
     this.gesture = new GestureController({
       videoEl: document.getElementById('gesture-video'),
       canvasEl: document.getElementById('gesture-canvas'),
@@ -70,18 +72,35 @@ class LumiereChristmasApp {
       statusHintEl: document.getElementById('gesture-status-hint'),
       dotEl: document.getElementById('gesture-dot'),
       simControlsEl: document.getElementById('gesture-sim-controls'),
+      simSliderEl: document.getElementById('gesture-openness-slider'),
       callbacks: {
-        onStateChange: (active) => {
+        onStateChange: (active, mode) => {
           this.sceneManager.gestureControlActive = active;
-          this.sceneManager.controls.enabled = !active;
+          this.sceneManager.gestureHandTracking = active && mode === 'simulated';
+          this.sceneManager.controls.enabled = !active || mode === 'camera';
+          if (active) {
+            this.sceneManager.syncGestureOrbitFromCamera();
+          } else {
+            this.morphControlMode = 'discrete';
+          }
           this.hud.setGestureState(active);
         },
-        onMorphCommand: (target) => {
-          this.setMorphTarget(target);
+        onHandPresence: (hasHand) => {
+          this.sceneManager.gestureHandTracking = hasHand;
+          if (hasHand) {
+            this.sceneManager.syncGestureOrbitFromCamera();
+          }
+          // In camera mode, mouse orbit stays effortlessly usable whenever hand leaves the frame!
+          if (this.gesture.mode === 'camera' && !this.photoGallery.focusedFrame) {
+            this.sceneManager.controls.enabled = !hasHand;
+          }
         },
-        onPalmMove: (normX, normY, delta) => {
+        onOpennessChange: (openness) => {
+          this.setContinuousMorph(openness);
+        },
+        onOrbitDelta: (deltaTheta, deltaPhi) => {
           if (!this.photoGallery.focusedFrame) {
-            this.sceneManager.applyGestureOrbit(normX, normY, delta);
+            this.sceneManager.nudgeGestureOrbit(deltaTheta, deltaPhi);
           }
         },
         onPinchChange: (isPinching) => {
@@ -93,7 +112,7 @@ class LumiereChristmasApp {
           }
         },
         onError: (msg) => {
-          this.hud.showToast(msg, 3200);
+          this.hud.showToast(msg, 3400);
         }
       }
     });
@@ -108,8 +127,11 @@ class LumiereChristmasApp {
 
   setMorphTarget(target) {
     const clamped = target >= 0.5 ? 1 : 0;
+    this.morphControlMode = 'discrete';
+    this.gesture.syncExternalMorph(clamped);
     if (clamped === this.targetMorph) return;
     this.targetMorph = clamped;
+    this.lastAudioZone = clamped === 1 ? 'night' : 'day';
     this.hud.setMorphState(clamped === 1);
     this.audio.playMorphChime(clamped === 1);
     if (this.photoGallery.focusedFrame) {
@@ -117,10 +139,28 @@ class LumiereChristmasApp {
     }
   }
 
+  setContinuousMorph(openness) {
+    const val = THREE.MathUtils.clamp(openness, 0, 1);
+    this.morphControlMode = 'continuous';
+    this.targetMorph = val;
+    this.hud.setMorphState(val >= 0.5);
+
+    // Subtle non-spamming celesta cue when smoothly arriving at full Daytime or full Starry Night
+    if (val <= 0.06 && this.lastAudioZone !== 'day') {
+      this.lastAudioZone = 'day';
+      this.audio.playMorphChime(false);
+    } else if (val >= 0.90 && this.lastAudioZone !== 'night') {
+      this.lastAudioZone = 'night';
+      this.audio.playMorphChime(true);
+    } else if (val > 0.25 && val < 0.75) {
+      this.lastAudioZone = 'mid';
+    }
+  }
+
   async _handleToggleGesture() {
     const active = await this.gesture.toggle();
     if (active && this.gesture.mode === 'camera') {
-      this.hud.showToast('手势模式已开启 · 张开舒展星海 / 握拳汇聚圣诞树');
+      this.hud.showToast('手势操控已开启 · 握拳白天自由转视角，张开手掌渐变星海');
     }
   }
 
@@ -226,19 +266,32 @@ class LumiereChristmasApp {
       this.introProgress = Math.min(1, this.introProgress + delta * 0.55);
     }
 
-    // Crisp responsive spring-damped morph interpolation (~2.2s serene sweep)
-    const stiffness = 10.5;
-    const damping = 6.0;
-    const force = (this.targetMorph - this.currentMorph) * stiffness;
-    this.morphVelocity = (this.morphVelocity + force * delta) * Math.exp(-damping * delta);
-    this.currentMorph = THREE.MathUtils.clamp(this.currentMorph + this.morphVelocity * delta, 0, 1);
+    // Morph interpolation:
+    // - Continuous hand openness: immediate silky critically-damped follow (zero rubber-band lag!)
+    // - Discrete button / Space toggle: serene cinematic spring sweep
+    if (this.morphControlMode === 'continuous') {
+      const follow = 1.0 - Math.exp(-delta * 11.5);
+      this.currentMorph = THREE.MathUtils.clamp(
+        this.currentMorph + (this.targetMorph - this.currentMorph) * follow,
+        0,
+        1
+      );
+      this.morphVelocity = 0;
+    } else {
+      const stiffness = 11.0;
+      const damping = 6.2;
+      const force = (this.targetMorph - this.currentMorph) * stiffness;
+      this.morphVelocity = (this.morphVelocity + force * delta) * Math.exp(-damping * delta);
+      this.currentMorph = THREE.MathUtils.clamp(this.currentMorph + this.morphVelocity * delta, 0, 1);
+    }
 
-    // Subtle serene auto-rotation (pauses gently when inspecting a photo close-up)
+    // Subtle serene auto-rotation of the tree/constellation (pauses smoothly while inspecting a photo or hand steering)
+    // Note: gifts, reindeer & bollards stay grounded on the unified connected snowy peninsula!
     const isInspecting = Boolean(this.photoGallery.focusedFrame);
-    if (!isInspecting) {
+    const handSteering = this.gesture.active && this.gesture.hasHand;
+    if (!isInspecting && !handSteering) {
       const rotSpeed = THREE.MathUtils.lerp(0.11, 0.032, this.currentMorph);
       this.assemblyGroup.rotation.y += rotSpeed * delta;
-      this.miniatureBase.dioramaGroup.rotation.y = this.assemblyGroup.rotation.y;
     }
 
     // Update hand gesture tracking (when enabled)

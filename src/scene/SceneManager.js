@@ -123,10 +123,10 @@ const SkyDomeShader = {
       daySky = mix(daySky, dayWarmPass, horizonBand * (0.26 + 0.60 * pow(sunAzimuth, 1.6)));
       daySky += vec3(1.08, 0.74, 0.52) * (exp(-length(dir - sunDir) * 3.2) * 0.34 + pow(sunDot, 12.0) * 0.28) * smoothstep(-0.04, 0.10, dir.y);
 
-      // 2. Nighttime Sky (Deep velvety indigo starry night)
-      vec3 nightZenith = vec3(0.008, 0.013, 0.036);
-      vec3 nightMid = vec3(0.018, 0.026, 0.064);
-      vec3 nightHorizon = vec3(0.046, 0.052, 0.102);
+      // 2. Nighttime Sky (Soft starry midnight dome melting seamlessly into the endless snowy horizon!)
+      vec3 nightZenith = vec3(0.005, 0.008, 0.022);
+      vec3 nightMid = vec3(0.011, 0.016, 0.042);
+      vec3 nightHorizon = vec3(0.018, 0.024, 0.056);
       vec3 nightSky = mix(nightHorizon, mix(nightMid, nightZenith, highGrad), skyGrad);
 
       vec3 baseColor = mix(daySky, nightSky, night);
@@ -198,16 +198,16 @@ export class SceneManager {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Rich dusty rose-lavender dusk valley haze (never washed white!)
+    // Seamless rose-lavender sunset horizon mist -> velvety midnight blue starry snow mist (zero horizon seam!)
     this.scene = new THREE.Scene();
-    this.dayFogColor = new THREE.Color(0x7c6884);
-    this.sunsetFogColor = new THREE.Color(0x63405c);
-    this.nightFogColor = new THREE.Color(0x090c1d);
+    this.dayFogColor = new THREE.Color(0xc29fa8);
+    this.sunsetFogColor = new THREE.Color(0x885c74);
+    this.nightFogColor = new THREE.Color(0x0b1024);
     this.tempFogColor = new THREE.Color().copy(this.dayFogColor);
-    this.scene.fog = new THREE.FogExp2(this.dayFogColor.getHex(), 0.0082);
+    this.scene.fog = new THREE.FogExp2(this.dayFogColor.getHex(), 0.0145);
 
     this.camera = new THREE.PerspectiveCamera(42, this.width / this.height, 0.1, 175);
-    this.camera.position.set(0, 1.75, 14.8);
+    this.camera.position.set(0, 3.35, 19.2);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -246,17 +246,22 @@ export class SceneManager {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
     this.controls.enablePan = false;
-    this.controls.minDistance = 5.2;
-    this.controls.maxDistance = 26.0;
-    this.controls.minPolarAngle = Math.PI * 0.16;
-    this.controls.maxPolarAngle = Math.PI * 0.54;
-    this.controls.target.set(0, 0.95, 0);
+    this.controls.minDistance = 6.2;
+    this.controls.maxDistance = 30.0;
+    this.controls.minPolarAngle = Math.PI * 0.13;
+    this.controls.maxPolarAngle = Math.PI * 0.525;
+    this.controls.target.set(0, 0.72, 0);
     this.controls.rotateSpeed = 0.72;
     this.controls.zoomSpeed = 0.85;
     this.controls.update();
 
     this.spherical = new THREE.Spherical();
+    this.gestureOffset = new THREE.Vector3();
     this.gestureControlActive = false;
+    this.gestureHandTracking = false;
+    this.gestureTargetTheta = 0;
+    this.gestureTargetPhi = Math.PI * 0.46;
+    this.syncGestureOrbitFromCamera();
 
     this._setupPostProcessing();
   }
@@ -274,10 +279,10 @@ export class SceneManager {
     this.keyLight.shadow.mapSize.height = 2048;
     this.keyLight.shadow.camera.near = 2.0;
     this.keyLight.shadow.camera.far = 36.0;
-    this.keyLight.shadow.camera.left = -8.5;
-    this.keyLight.shadow.camera.right = 8.5;
-    this.keyLight.shadow.camera.top = 8.5;
-    this.keyLight.shadow.camera.bottom = -6.5;
+    this.keyLight.shadow.camera.left = -10.5;
+    this.keyLight.shadow.camera.right = 10.5;
+    this.keyLight.shadow.camera.top = 10.5;
+    this.keyLight.shadow.camera.bottom = -10.5;
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.028;
     this.scene.add(this.keyLight);
@@ -335,23 +340,20 @@ export class SceneManager {
     this.composer.addPass(this.vignettePass);
   }
 
-  applyGestureOrbit(normX, normY, delta) {
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    this.spherical.setFromVector3(offset);
+  syncGestureOrbitFromCamera() {
+    this.gestureOffset.copy(this.camera.position).sub(this.controls.target);
+    this.spherical.setFromVector3(this.gestureOffset);
+    this.gestureTargetTheta = this.spherical.theta;
+    this.gestureTargetPhi = this.spherical.phi;
+  }
 
-    const yawSpeed = normX * 1.45;
-    this.spherical.theta -= yawSpeed * delta;
-
-    const desiredPolar = THREE.MathUtils.clamp(
-      Math.PI * 0.45 + normY * 0.36,
-      this.controls.minPolarAngle + 0.04,
-      this.controls.maxPolarAngle - 0.04
+  nudgeGestureOrbit(deltaTheta, deltaPhi) {
+    this.gestureTargetTheta += deltaTheta;
+    this.gestureTargetPhi = THREE.MathUtils.clamp(
+      this.gestureTargetPhi + deltaPhi,
+      this.controls.minPolarAngle + 0.02,
+      this.controls.maxPolarAngle - 0.02
     );
-    this.spherical.phi += (desiredPolar - this.spherical.phi) * Math.min(1, delta * 3.8);
-
-    offset.setFromSpherical(this.spherical);
-    this.camera.position.copy(this.controls.target).add(offset);
-    this.camera.lookAt(this.controls.target);
   }
 
   update(elapsed, delta, morphProgress, isInspectingPhoto) {
@@ -364,7 +366,7 @@ export class SceneManager {
     this.tempFogColor.copy(this.dayFogColor).lerp(this.nightFogColor, night);
     this.tempFogColor.lerp(this.sunsetFogColor, sunsetBell * 0.45);
     this.scene.fog.color.copy(this.tempFogColor);
-    this.scene.fog.density = THREE.MathUtils.lerp(0.0082, 0.0152, night);
+    this.scene.fog.density = THREE.MathUtils.lerp(0.0145, 0.0185, night);
 
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.86, 0.86, night);
     this.scene.environmentIntensity = THREE.MathUtils.lerp(0.36, 0.16, night);
@@ -392,7 +394,21 @@ export class SceneManager {
     this.bloomPass.threshold = THREE.MathUtils.lerp(0.90, 0.84, night);
     this.vignettePass.uniforms.uDarkness.value = THREE.MathUtils.lerp(0.24, 0.62, night);
 
-    if (!isInspectingPhoto && !this.gestureControlActive) {
+    if (!isInspectingPhoto && this.gestureControlActive && this.gestureHandTracking) {
+      // Silky 60fps direct hand-follow interpolation (zero stutter between 30fps webcam frames!)
+      this.gestureOffset.copy(this.camera.position).sub(this.controls.target);
+      this.spherical.setFromVector3(this.gestureOffset);
+
+      const follow = 1.0 - Math.exp(-delta * 14.5);
+      this.spherical.theta += (this.gestureTargetTheta - this.spherical.theta) * follow;
+      this.spherical.phi += (this.gestureTargetPhi - this.spherical.phi) * follow;
+
+      this.gestureOffset.setFromSpherical(this.spherical);
+      this.camera.position.copy(this.controls.target).add(this.gestureOffset);
+      this.camera.lookAt(this.controls.target);
+    } else if (!isInspectingPhoto && !this.gestureControlActive) {
+      this.controls.update();
+    } else if (!isInspectingPhoto && this.gestureControlActive && !this.gestureHandTracking) {
       this.controls.update();
     } else if (isInspectingPhoto) {
       this.camera.lookAt(this.controls.target);

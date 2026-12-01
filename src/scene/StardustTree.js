@@ -569,26 +569,37 @@ export class StardustTree {
     this.material.uniforms.uMorph.value = morphProgress;
     this.material.uniforms.uIntro.value = introProgress;
 
-    const coreDissolve = Math.max(0.0001, (1.0 - THREE.MathUtils.smoothstep(morphProgress, 0.04, 0.54)) * introProgress);
+    // Inner trunk & shadow cone vanish cleanly early (0.04 -> 0.30) so no bare dark core ever shows mid-bloom!
+    const coreDissolve = Math.max(0.0001, (1.0 - THREE.MathUtils.smoothstep(morphProgress, 0.04, 0.30)) * introProgress);
     this.trunkMesh.scale.setScalar(coreDissolve);
     this.trunkMesh.visible = coreDissolve > 0.01;
     this.coreShadowMesh.scale.setScalar(coreDissolve);
     this.coreShadowMesh.visible = coreDissolve > 0.01;
 
     const dummy = this.dummy;
-    const hideAllBoughs = morphProgress > 0.92;
+    // Boughs blossom outward & dissolve into pure stardust cleanly between 0% and 54% openness,
+    // leaving a breathtaking stardust spiral across 50%-100% (ZERO skinny green pole mid-transition!)
+    const hideAllBoughs = morphProgress > 0.56;
     this.boughMesh.visible = !hideAllBoughs;
 
     if (!hideAllBoughs) {
+      const boughMorph = THREE.MathUtils.clamp(morphProgress / 0.56, 0, 1);
       for (let i = 0; i < this.boughSlots.length; i++) {
         const b = this.boughSlots[i];
-        const m = computeWaveMorph(morphProgress, b.delay, 0.34);
-        const dissolve = Math.max(0.0001, (1.0 - m * 1.25) * introProgress);
+        const m = computeWaveMorph(boughMorph, b.delay, 0.28);
+        const dissolve = Math.max(0.0001, Math.pow(Math.max(0, 1.0 - m), 1.35) * introProgress);
         const breeze = Math.sin(elapsed * 1.05 + b.phase) * 0.022;
 
-        dummy.position.copy(b.pos);
-        dummy.position.y += m * 0.55;
-        dummy.rotation.set(b.pitchX + breeze - m * 0.38, b.rotY + m * 1.05, b.rollZ);
+        // Lift & swirl pine boughs gracefully outward along their radial direction as they dissolve into gold dust
+        const radialAng = -b.rotY + Math.PI * 0.5;
+        const outward = Math.pow(m, 1.35) * 2.65;
+        const swirlAng = radialAng + m * 1.45;
+        dummy.position.set(
+          b.pos.x + Math.cos(swirlAng) * outward,
+          b.pos.y + m * 1.35,
+          b.pos.z + Math.sin(swirlAng) * outward
+        );
+        dummy.rotation.set(b.pitchX + breeze - m * 0.55, b.rotY + m * 1.55, b.rollZ + m * 0.35);
         dummy.scale.set(b.scale.x * dissolve, b.scale.y * dissolve, b.scale.z * dissolve);
         dummy.updateMatrix();
         this.boughMesh.setMatrixAt(i, dummy.matrix);
