@@ -162,8 +162,10 @@ export class GestureController {
 
     // Single index-finger pointing air-writing state (index extended, middle/ring/pinky curled!)
     this.isPointing = false;
-    this.pointHoldFrames = 0;
-    this.pointReleaseFrames = 0;
+    this.pointTime = 0;
+    this.palmSweep = null;
+    this.penDown = false;
+    this.waitForRelease = false;
 
     // Virtual simulator state (auto-fallback when no camera)
     this.simOpenness = 0;
@@ -483,10 +485,10 @@ export class GestureController {
       this.filterTipX.reset();
       this.filterTipY.reset();
       this.isPointing = false;
-      this.pointHoldFrames = 0;
-      this.pointReleaseFrames = 0;
+      this.pointTime = 0;
+      this.waitForRelease = false;
 
-      this._setStatus('手势已就绪', '握拳白天 · 张开星海 · 单食指雪地写字');
+      this._setStatus('手势已就绪', '握拳白天 · 张开星海 · 双指定位写雪');
       if (this.callbacks.onStateChange) this.callbacks.onStateChange(true, 'camera');
       return true;
     } catch (err) {
@@ -566,8 +568,8 @@ export class GestureController {
 
     if (this.isPointing) {
       this.isPointing = false;
-      this.pointHoldFrames = 0;
-      this.pointReleaseFrames = 0;
+      this.penDown = false;
+      this.palmSweep = null;
       if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
     }
     if (this.isPinching) {
@@ -617,6 +619,9 @@ export class GestureController {
 
       if (!rawLandmarks || rawLandmarks.length < 21) {
         this.handLostFrames++;
+        this.pointTime = 0;
+        if (!this.palmSweep?.cleared) this.palmSweep = null;
+        if (this.isPointing && this.handLostFrames === 1) this._pausePen();
         // Brief grace window (3 frames ~90ms) prevents brief motion-blur glitches from dropping tracking
         if (this.handLostFrames >= 3) {
           if (this.hasHand) {
@@ -626,13 +631,8 @@ export class GestureController {
             this.filterX.reset();
             this.filterY.reset();
             this.dotEl.classList.remove('active');
-            this._setStatus('等待手掌入镜', '握拳白天自由转视角 · 张开渐变星海');
+            this._setStatus('等待手掌入镜', this.isPointing ? '已提笔 · 双指定位，单指写字' : '握拳白天自由转视角 · 张开渐变星海');
             if (this.callbacks.onHandPresence) this.callbacks.onHandPresence(false);
-          }
-          if (this.isPointing && this.handLostFrames >= 4) {
-            this.isPointing = false;
-            this.pointReleaseFrames = 0;
-            if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
           }
           if (this.isPinching && this.handLostFrames >= 6) {
             this.isPinching = false;
@@ -662,7 +662,7 @@ export class GestureController {
 
     // 2. Smooth 60fps edge-glide assist when hand comfortably nears frame left/right edge
     //    (allows effortless infinite 360° orbiting even within a fixed webcam FOV!)
-    if (this.hasHand && !this.isPinching && !this.isPointing && Math.abs(this.anchorX) > 0.62) {
+    if (this.hasHand && !this.isPinching && !this.isPointing && !this.pointTime && Math.abs(this.anchorX) > 0.62) {
       const excess = (Math.abs(this.anchorX) - 0.62) / 0.38;
       const edgeYaw = -Math.sign(this.anchorX) * excess * excess * 1.45 * delta;
       if (this.callbacks.onOrbitDelta) {
@@ -671,9 +671,130 @@ export class GestureController {
     }
   }
 
-  /**
-   * 3D Rotation-Invariant Hand Openness + Free 360° Direct Hand-Following Orbit + Pinch Guard
-   */
+  _pausePen() {
+    this.penDown = false;
+    this.pointTime = 0;
+    this.filterTipX.reset();
+    this.filterTipY.reset();
+    this._setStatus('已提笔', '张掌左右擦除 · 停住退出');
+    this.callbacks.onAirWrite?.(true, null, null, false);
+  }
+
+  finishCameraWriting() {
+    if (this.mode !== 'camera' || !this.isPointing) return;
+    this.isPointing = false;
+    this.penDown = false;
+    this.pointTime = 0;
+    this.palmSweep = null;
+    this.waitForRelease = true;
+    this.prevAnchorX = this.prevAnchorY = null;
+    this.filterX.reset();
+    this.filterY.reset();
+    this.callbacks.onAirWrite?.(false, 0, 0, false);
+    this._setStatus('写字完成', '收手后可重新伸指写字');
+  }
+
+  _updatePalmSweep(lm, dt) {
+    // Track the palm, so flexing the fingers alone cannot erase a stroke.
+    const x = (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4;
+    const y = (lm[0].y + lm[5].y + lm[9].y + lm[17].y) / 4;
+    this.palmSweep ??= {
+      startX: x, startY: y, lastX: x, peak: x, anchor: x,
+      still: 0, direction: 0, cleared: false
+    };
+    const sweep = this.palmSweep;
+    if (sweep.cleared) {
+      this._setStatus('已抹平', '收掌后继续写雪');
+      return;
+    }
+
+    if (Math.abs(x - sweep.anchor) > 0.025) {
+      sweep.anchor = x;
+      sweep.still = 0;
+    } else {
+      sweep.still += dt;
+    }
+    if (sweep.still >= 0.45) {
+      this.finishCameraWriting();
+      return;
+    }
+    if (Math.abs(y - sweep.startY) > 0.12 || Math.abs(x - sweep.lastX) > 0.13) {
+      sweep.startX = x;
+      sweep.startY = y;
+      sweep.direction = 0;
+    }
+    sweep.lastX = x;
+    if (!sweep.direction && Math.abs(x - sweep.startX) >= 0.14) {
+      sweep.direction = Math.sign(x - sweep.startX);
+      sweep.peak = x;
+    }
+    if (sweep.direction * (x - sweep.peak) > 0) sweep.peak = x;
+    if (sweep.direction * (sweep.peak - x) >= 0.14) {
+      sweep.cleared = true;
+      this.callbacks.onSnowClear?.();
+      this._setStatus('已抹平', '收掌后继续写雪');
+    } else {
+      this._setStatus(sweep.direction ? '往回擦一下' : '左右擦除 · 停住退出');
+    }
+  }
+
+  _updateCameraWriting([index, middle, ring, pinky], lm, dt) {
+    const aim = index > 0.58 && ring < 0.45 && pinky < 0.45;
+    if (this.waitForRelease) {
+      if (aim) return true;
+      this.waitForRelease = false;
+    }
+    if (!this.isPointing) {
+      if (!aim) {
+        this.pointTime = 0;
+        return false;
+      }
+      this.pointTime += dt;
+      if (this.pointTime < 0.12) return true;
+      this.isPointing = true;
+      this.pinchHoldFrames = 0;
+      this._pausePen();
+    }
+
+    // Keep the camera and lighting locked across strokes, including a closed fist.
+    const palmOpen = Math.min(index, middle, ring, pinky) > 0.68;
+    if (palmOpen) {
+      if (!this.palmSweep) this._pausePen();
+      this._updatePalmSweep(lm, dt);
+      return true;
+    }
+    this.palmSweep = null;
+    if (index < 0.48 || ring > 0.55 || pinky > 0.55) {
+      this._pausePen();
+      return true;
+    }
+
+    const tip = lm[8];
+    const x = 1 - tip.x;
+    const y = tip.y;
+    // A tracking jump must never draw a line between two unrelated positions.
+    if (this.filterTipX.xPrev !== null &&
+        Math.hypot(x - this.filterTipX.xPrev, y - this.filterTipY.xPrev) > 0.16) {
+      this._pausePen();
+      return true;
+    }
+    if (middle > 0.46) {
+      this.penDown = false;
+      this.pointTime = 0;
+    } else if (!this.penDown) {
+      this.pointTime = middle < 0.30 && aim ? this.pointTime + dt : 0;
+      this.penDown = this.pointTime >= 0.065;
+    }
+    const px = this.filterTipX.filter(x, dt);
+    const py = this.filterTipY.filter(y, dt);
+    // Map a comfortable fingertip range to the unobstructed foreground snow.
+    const ndcX = (clamp01((px - 0.22) / 0.56) - 0.5) * 1.52;
+    const ndcY = 0.62 - clamp01((py - 0.12) / 0.48) * 1.16;
+    this._setStatus(this.penDown ? '落笔 · 写雪中' : '提笔 · 移动定位', '单指写 · 双指移 · 张掌左右擦');
+    this.callbacks.onAirWrite?.(true, ndcX, ndcY, this.penDown);
+    return true;
+  }
+
   _analyzeCameraHand(normLm, metricLm, dt) {
     const wrist = metricLm[0];
     const palmScale = Math.max(
@@ -704,6 +825,7 @@ export class GestureController {
     });
 
     const otherThreeAvg = (fOpen[1] + fOpen[2] + fOpen[3]) / 3.0;
+    if (!this.isPinching && this._updateCameraWriting(fOpen, normLm, dt)) return;
 
     // 2. Zero-false-positive Pinch detection:
     //    ONLY triggers when thumb+index touch WHILE middle/ring/pinky are clearly open!
@@ -742,55 +864,6 @@ export class GestureController {
       return;
     }
 
-    // 2.5 Single Index-Finger Pointing -> Air-Write Directly onto the 3D Snowfield!
-    //     Requires index clearly extended while middle/ring/pinky stay curled & thumb separated.
-    const pointCandidate = fOpen[0] > 0.66 && otherThreeAvg < 0.32 && pinchDist > 0.42;
-    const pointExit = fOpen[0] < 0.46 || otherThreeAvg > 0.44 || pinchDist < 0.34;
-
-    if (!this.isPointing) {
-      if (pointCandidate) {
-        this.pointHoldFrames++;
-        if (this.pointHoldFrames >= 2) {
-          this.isPointing = true;
-          this.pointHoldFrames = 0;
-          this.pointReleaseFrames = 0;
-          this.filterTipX.reset();
-          this.filterTipY.reset();
-          this._setStatus('单指悬空 · 雪地写字', '移动食指落笔写雪 · 收指或握拳停笔');
-        }
-      } else {
-        this.pointHoldFrames = Math.max(0, this.pointHoldFrames - 1);
-      }
-    }
-
-    if (this.isPointing) {
-      if (pointExit) {
-        this.pointReleaseFrames++;
-        if (this.pointReleaseFrames >= 2) {
-          this.isPointing = false;
-          this.pointReleaseFrames = 0;
-          this.prevAnchorX = null;
-          this.prevAnchorY = null;
-          this._setStatus('已提笔停写', '握拳白天 · 张开星海 · 单食指雪地写字');
-          if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
-        } else {
-          return;
-        }
-      } else {
-        this.pointReleaseFrames = 0;
-        const rawTipX = 1.0 - normLm[8].x; // Mirrored natural left-right
-        const rawTipY = normLm[8].y;
-        const smX = this.filterTipX.filter(rawTipX, dt);
-        const smY = this.filterTipY.filter(rawTipY, dt);
-        // Comfort-ergonomic active zone [0.14..0.86] -> full viewport NDC [-1..1]
-        const ndcX = clamp01((smX - 0.14) / 0.72) * 2.0 - 1.0;
-        const ndcY = 1.0 - clamp01((smY - 0.14) / 0.72) * 2.0;
-        if (this.callbacks.onAirWrite) {
-          this.callbacks.onAirWrite(true, ndcX, ndcY, true);
-        }
-        return;
-      }
-    }
 
     // 3. Continuous Analog Hand-Openness [0 = Fist/Daytime .. 1 = Wide-Open Palm/Starry Night]
     const avg4 = (fOpen[0] + fOpen[1] + fOpen[2] + fOpen[3]) * 0.25;

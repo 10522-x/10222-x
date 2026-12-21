@@ -66,7 +66,7 @@ class LumiereChristmasApp {
     this.hud = new HudController({
       onToggleGesture: () => this._handleToggleGesture(),
       onUploadFiles: (files) => this._handleUploadFiles(files),
-      onToggleSnowWrite: () => this._setSnowWriteActive(!this.snowWriteActive),
+      onToggleSnowWrite: () => this.snowWriteActive ? this._handleSnowDone() : this._setSnowWriteActive(true),
       onSnowBrushSize: (size) => this.snowWriter.setBrushSize(size),
       onSnowUndo: () => this._handleSnowUndo(),
       onSnowClear: () => this._handleSnowClear(),
@@ -92,6 +92,9 @@ class LumiereChristmasApp {
           this.sceneManager.gestureControlActive = active;
           this.sceneManager.gestureHandTracking = active && mode === 'simulated';
           this.sceneManager.controls.enabled = !active || mode === 'camera' || this.snowWriteActive;
+          if (mode === 'camera' && this.snowWriteActive) {
+            this.sceneManager.setSnowWriteMode(true, true);
+          }
           if (active) {
             this.sceneManager.syncGestureOrbitFromCamera();
           } else {
@@ -126,6 +129,7 @@ class LumiereChristmasApp {
             this._dismissFocusedPhoto();
           }
         },
+        onSnowClear: () => this._handleSnowClear(),
         onAirWrite: (active, ndcX, ndcY, isPenDown) => {
           this._handleAirWrite(active, ndcX, ndcY, isPenDown);
         },
@@ -178,7 +182,7 @@ class LumiereChristmasApp {
   async _handleToggleGesture() {
     const active = await this.gesture.toggle();
     if (active && this.gesture.mode === 'camera') {
-      this.hud.showToast('手势操控已开启 · 握拳白天，张开星海，伸单食指可悬空写雪');
+      this.hud.showToast('握拳白天 · 张开星海 · 伸食指和中指定位，收起中指写雪');
     }
   }
 
@@ -206,9 +210,12 @@ class LumiereChristmasApp {
       this.container.classList.remove('pointer-hover');
       this.container.classList.add('snow-write-cursor');
       this.sceneManager.controls.enabled = true;
-      this.sceneManager.setSnowWriteMode(true);
+      const cameraWriting = this.gesture.mode === 'camera';
+      this.sceneManager.setSnowWriteMode(true, cameraWriting);
       this.hud.setSnowWriteState(true);
-      this.hud.showToast('雪地写字已开启 · 左键或单指书写，右键可调视角，按空格赏星光字迹', 3400);
+      this.hud.showToast(cameraWriting
+        ? '单指写 · 双指移 · 张掌左右擦除，停住退出'
+        : '雪地写字已开启 · 左键或单指书写，右键可调视角，按空格赏星光字迹', 3400);
     } else {
       this.container.classList.remove('snow-write-cursor');
       this.sceneManager.setSnowWriteMode(false);
@@ -219,7 +226,7 @@ class LumiereChristmasApp {
       if (this.airWriteActive) {
         this.hud.showSnowWriteBar(true);
       }
-      if (this.gesture.active && this.gesture.mode === 'simulated') {
+      if (this.gesture.active && (this.gesture.mode === 'simulated' || this.gesture.hasHand)) {
         this.sceneManager.controls.enabled = false;
       }
     }
@@ -244,6 +251,7 @@ class LumiereChristmasApp {
   }
 
   _handleSnowDone() {
+    this.gesture.finishCameraWriting();
     if (this.snowWriteActive) {
       this._setSnowWriteActive(false);
     }
@@ -259,6 +267,9 @@ class LumiereChristmasApp {
         this.snowWriter.endStroke();
       }
       this.airWriteActive = false;
+      if (this.gesture.mode === 'camera' || this.gesture.mode === 'off') {
+        this._setSnowWriteActive(false);
+      }
       if (!this.snowWriteActive) {
         this.snowWriter.hideCursor();
         this.hud.showSnowWriteBar(false);
@@ -266,10 +277,19 @@ class LumiereChristmasApp {
       return;
     }
 
-    if (this.photoGallery.focusedFrame) return;
+    if (this.photoGallery.focusedFrame || this.isMouseWriting) return;
 
+    if (this.gesture.mode === 'camera' && !this.airWriteActive) {
+      this._setSnowWriteActive(true);
+    }
     this.airWriteActive = true;
     this.hud.showSnowWriteBar(true);
+    if (ndcX === null || this.sceneManager.cameraTransition) {
+      if (this.isAirPenDown) this.snowWriter.endStroke();
+      this.isAirPenDown = false;
+      this.snowWriter.hideCursor();
+      return;
+    }
     this.airNdc.set(ndcX, ndcY);
     const hit = this._raycastSnow(this.airNdc);
 
@@ -342,6 +362,7 @@ class LumiereChristmasApp {
       this.pointerDownPos.y = e.clientY;
 
       if (this.snowWriteActive) {
+        if (this.isAirPenDown) return;
         const isPrimary = e.pointerType === 'touch' || e.button === 0;
         if (!isPrimary) return;
         updatePointer(e);
@@ -359,6 +380,7 @@ class LumiereChristmasApp {
       updatePointer(e);
 
       if (this.snowWriteActive) {
+        if (this.airWriteActive && !this.isMouseWriting) return;
         const hit = this._raycastSnow(this.pointer);
         if (hit) {
           this.snowWriter.setCursor(hit, this.isMouseWriting);

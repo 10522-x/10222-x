@@ -366,14 +366,14 @@ export class SceneManager {
     );
   }
 
-  setSnowWriteMode(enabled) {
+  setSnowWriteMode(enabled, cameraWriting = false) {
     const next = Boolean(enabled);
-    if (next === this.snowWriteMode) return;
+    if (next === this.snowWriteMode && !cameraWriting) return;
     this.snowWriteMode = next;
 
     if (next) {
-      this.savedCameraPos = this.camera.position.clone();
-      this.savedControlsTarget = this.controls.target.clone();
+      this.savedCameraPos ??= this.camera.position.clone();
+      this.savedControlsTarget ??= this.controls.target.clone();
       // Left-drag & 1-finger touch write in the snow; right-drag & scroll/pinch still adjust view!
       this.controls.mouseButtons = {
         LEFT: null,
@@ -386,11 +386,11 @@ export class SceneManager {
       };
       this.cameraTransition = {
         fromPos: this.camera.position.clone(),
-        toPos: new THREE.Vector3(0, 7.35, 20.8),
+        toPos: cameraWriting ? new THREE.Vector3(0, 10, 15.5) : new THREE.Vector3(0, 7.35, 20.8),
         fromTarget: this.controls.target.clone(),
-        toTarget: new THREE.Vector3(0, -0.55, 3.6),
+        toTarget: cameraWriting ? new THREE.Vector3(0, -2.3, 9.5) : new THREE.Vector3(0, -0.55, 3.6),
         elapsed: 0,
-        duration: 0.85
+        duration: cameraWriting ? 0.45 : 0.85
       };
     } else {
       this.controls.mouseButtons = {
