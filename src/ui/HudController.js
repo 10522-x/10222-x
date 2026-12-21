@@ -8,6 +8,8 @@ export class HudController {
     this.labelGesture = document.getElementById('label-gesture');
     this.btnUpload = document.getElementById('btn-upload');
     this.uploadInput = document.getElementById('photo-upload-input');
+    this.btnSnowWrite = document.getElementById('btn-snow-write');
+    this.labelSnowWrite = document.getElementById('label-snow-write');
     this.btnMorph = document.getElementById('btn-morph');
     this.labelMorph = document.getElementById('label-morph');
     this.btnAudio = document.getElementById('btn-audio');
@@ -19,6 +21,13 @@ export class HudController {
     this.captionInput = document.getElementById('photo-caption-input');
     this.dateInput = document.getElementById('photo-date-input');
     this.closeInspectorBtn = document.getElementById('photo-close-btn');
+
+    this.snowWriteBar = document.getElementById('snow-write-bar');
+    this.snowBrushBtns = Array.from(document.querySelectorAll('[data-snow-brush]'));
+    this.snowUndoBtn = document.getElementById('snow-undo-btn');
+    this.snowClearBtn = document.getElementById('snow-clear-btn');
+    this.snowDoneBtn = document.getElementById('snow-done-btn');
+
     this.toastEl = document.getElementById('toast-message');
     this.toastTimer = null;
 
@@ -50,6 +59,38 @@ export class HudController {
       if (this.handlers.onToggleAudio) this.handlers.onToggleAudio();
     });
 
+    if (this.btnSnowWrite) {
+      this.btnSnowWrite.addEventListener('click', () => {
+        if (this.handlers.onToggleSnowWrite) this.handlers.onToggleSnowWrite();
+      });
+    }
+
+    this.snowBrushBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const size = btn.getAttribute('data-snow-brush');
+        this.setSnowBrushSize(size);
+        if (this.handlers.onSnowBrushSize) this.handlers.onSnowBrushSize(size);
+      });
+    });
+
+    if (this.snowUndoBtn) {
+      this.snowUndoBtn.addEventListener('click', () => {
+        if (this.handlers.onSnowUndo) this.handlers.onSnowUndo();
+      });
+    }
+
+    if (this.snowClearBtn) {
+      this.snowClearBtn.addEventListener('click', () => {
+        if (this.handlers.onSnowClear) this.handlers.onSnowClear();
+      });
+    }
+
+    if (this.snowDoneBtn) {
+      this.snowDoneBtn.addEventListener('click', () => {
+        if (this.handlers.onSnowDone) this.handlers.onSnowDone();
+      });
+    }
+
     const handleCaptionChange = () => {
       if (this.handlers.onCaptionChange) {
         this.handlers.onCaptionChange(this.captionInput.value, this.dateInput.value);
@@ -77,8 +118,12 @@ export class HudController {
       if (e.code === 'Space') {
         e.preventDefault();
         if (this.handlers.onToggleMorph) this.handlers.onToggleMorph();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (this.handlers.onSnowUndo) this.handlers.onSnowUndo();
       } else if (e.key === 'Escape') {
         if (this.handlers.onClosePhoto) this.handlers.onClosePhoto();
+        if (this.handlers.onSnowDone) this.handlers.onSnowDone();
       }
     });
   }
@@ -115,6 +160,27 @@ export class HudController {
     this.iconAudioOff.classList.toggle('hidden', isEnabled);
     this.iconAudioOn.classList.toggle('hidden', !isEnabled);
     this.labelAudio.textContent = isEnabled ? '乐音轻奏' : '冬日乐音';
+  }
+
+  setSnowWriteState(isActive) {
+    if (this.btnSnowWrite) {
+      this.btnSnowWrite.classList.toggle('is-active', isActive);
+    }
+    if (this.labelSnowWrite) {
+      this.labelSnowWrite.textContent = isActive ? '正在写雪' : '雪地写字';
+    }
+    this.showSnowWriteBar(isActive);
+  }
+
+  showSnowWriteBar(visible) {
+    if (!this.snowWriteBar) return;
+    this.snowWriteBar.classList.toggle('hidden', !visible);
+  }
+
+  setSnowBrushSize(sizeKey) {
+    this.snowBrushBtns.forEach((btn) => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-snow-brush') === sizeKey);
+    });
   }
 
   showPhotoInspector(frameData) {

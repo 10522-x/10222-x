@@ -494,6 +494,7 @@ export class WinterWorld {
     const snowfieldGeo = createEndlessSnowfieldGeo(baseY);
     const snowfieldMesh = new THREE.Mesh(snowfieldGeo, this.peninsulaSnowMat);
     snowfieldMesh.receiveShadow = true;
+    this.snowfieldMesh = snowfieldMesh;
     this.group.add(snowfieldMesh);
 
     // A few cozy snow-capped meadow boulders peeking gently out of the outer village snowdrifts
@@ -1467,6 +1468,16 @@ export class WinterWorld {
     motes.frustumCulled = false;
     this.group.add(motes);
     this.disposables.push(geo, this.fireflyMat);
+  }
+
+  getTerrainHeight(x, z) {
+    return TREE_METRICS.baseY + sampleUnifiedTerrainHeight(x, z);
+  }
+
+  attachSnowWriter(snowWriter) {
+    if (snowWriter && this.peninsulaSnowMat) {
+      snowWriter.applyToMaterial(this.peninsulaSnowMat);
+    }
   }
 
   update(elapsed, morphProgress = 0) {

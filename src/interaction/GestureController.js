@@ -104,6 +104,14 @@ const SIM_POSES = {
     [0.0, 0.02], [0.01, -0.08], [0.02, -0.16], [0.03, -0.22],
     [0.05, 0.04], [0.07, -0.06], [0.09, -0.13], [0.10, -0.19],
     [0.10, 0.07], [0.13, -0.01], [0.15, -0.07], [0.17, -0.12]
+  ],
+  point: [
+    [0.0, 0.22],
+    [-0.08, 0.17], [-0.13, 0.10], [-0.10, 0.04], [-0.05, 0.03],
+    [-0.06, 0.04], [-0.07, -0.08], [-0.08, -0.18], [-0.085, -0.28],
+    [0.0, 0.03], [0.0, -0.03], [0.0, 0.03], [0.0, 0.08],
+    [0.05, 0.04], [0.06, -0.02], [0.05, 0.04], [0.04, 0.09],
+    [0.10, 0.07], [0.11, 0.02], [0.10, 0.06], [0.09, 0.10]
   ]
 };
 
@@ -135,6 +143,8 @@ export class GestureController {
     this.filterX = new OneEuroFilter(1.9, 5.4, 1.2);
     this.filterY = new OneEuroFilter(1.9, 5.4, 1.2);
     this.filterOpen = new OneEuroFilter(1.7, 4.4, 1.2);
+    this.filterTipX = new OneEuroFilter(2.1, 6.2, 1.2);
+    this.filterTipY = new OneEuroFilter(2.1, 6.2, 1.2);
 
     // Continuous hand state (updated on camera frames & smoothly projected at 60fps!)
     this.hasHand = false;
@@ -150,6 +160,11 @@ export class GestureController {
     this.pinchHoldFrames = 0;
     this.pinchReleaseFrames = 0;
 
+    // Single index-finger pointing air-writing state (index extended, middle/ring/pinky curled!)
+    this.isPointing = false;
+    this.pointHoldFrames = 0;
+    this.pointReleaseFrames = 0;
+
     // Virtual simulator state (auto-fallback when no camera)
     this.simOpenness = 0;
     this.simTargetOpenness = 0;
@@ -159,6 +174,8 @@ export class GestureController {
     this.simPrevY = null;
     this.simTime = 0;
     this.simPinchToggle = false;
+    this.simPointToggle = false;
+    this.simLeftMouseDown = false;
     this.simRightMouseDown = false;
     this.simKey3Down = false;
 
@@ -197,7 +214,7 @@ export class GestureController {
     };
 
     this._onSimWheel = (e) => {
-      if (this.mode !== 'simulated' || this.isPinching) return;
+      if (this.mode !== 'simulated' || this.isPinching || this.isPointing) return;
       // Smooth continuous scroll-to-open/close hand in no-camera demo mode!
       e.preventDefault();
       const step = -Math.sign(e.deltaY) * 0.085;
@@ -205,13 +222,26 @@ export class GestureController {
     };
 
     this._onSimMouseDown = (e) => {
-      if (this.mode !== 'simulated' || e.button !== 2) return;
+      if (this.mode !== 'simulated') return;
+      if (e.button === 0 && this.isPointing) {
+        if (e.target && e.target.closest && e.target.closest('.gesture-panel, .glass-dock, .snow-write-bar, .photo-inspector-bar')) {
+          return;
+        }
+        this.simLeftMouseDown = true;
+        return;
+      }
+      if (e.button !== 2) return;
       this.simRightMouseDown = true;
       this._syncSimPinch();
     };
 
     this._onSimMouseUp = (e) => {
-      if (this.mode !== 'simulated' || e.button !== 2) return;
+      if (this.mode !== 'simulated') return;
+      if (e.button === 0 && this.simLeftMouseDown) {
+        this.simLeftMouseDown = false;
+        return;
+      }
+      if (e.button !== 2) return;
       this.simRightMouseDown = false;
       this._syncSimPinch();
     };
@@ -234,6 +264,8 @@ export class GestureController {
       } else if (e.key === '3' && !this.simKey3Down) {
         this.simKey3Down = true;
         this._syncSimPinch();
+      } else if (e.key === '4') {
+        this._triggerSimAction('write');
       }
     };
 
@@ -259,11 +291,41 @@ export class GestureController {
       this.simPinchToggle = false;
       this._syncSimPinch();
     }
+    if (this.simPointToggle || this.isPointing) {
+      this._setSimPointing(false);
+    }
     this.simTargetOpenness = clamp01(val);
     if (this.simSliderEl) {
       this.simSliderEl.value = String(Math.round(this.simTargetOpenness * 100));
     }
     this._updateSimButtonHighlights();
+  }
+
+  _setSimPointing(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.isPointing && next === this.simPointToggle) return;
+    if (next && (this.simPinchToggle || this.isPinching)) {
+      this.simPinchToggle = false;
+      this._syncSimPinch();
+    }
+    this.simPointToggle = next;
+    this.isPointing = next;
+    this.simLeftMouseDown = false;
+    this.simPrevX = null;
+    this.simPrevY = null;
+    if (next) {
+      this._setStatus('虚拟食指 · 雪地写字', '按住左键在雪地落笔 · 再点写雪退出');
+    } else {
+      this._setStatus('虚拟手势 · 自由环视', '移鼠360°跟手转 · 滚轮/滑块调张开大小');
+      if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
+    }
+    this._updateSimButtonHighlights();
+  }
+
+  releaseSimulatedPointing() {
+    if (this.mode === 'simulated' && (this.isPointing || this.simPointToggle)) {
+      this._setSimPointing(false);
+    }
   }
 
   syncExternalMorph(morphVal) {
@@ -278,8 +340,14 @@ export class GestureController {
 
   _triggerSimAction(pose) {
     if (pose === 'pinch') {
+      if (this.isPointing) this._setSimPointing(false);
       this.simPinchToggle = !this.simPinchToggle;
       this._syncSimPinch();
+      return;
+    }
+
+    if (pose === 'write') {
+      this._setSimPointing(!this.simPointToggle);
       return;
     }
 
@@ -293,6 +361,10 @@ export class GestureController {
   _syncSimPinch() {
     const shouldPinch = this.simPinchToggle || this.simRightMouseDown || this.simKey3Down;
     if (shouldPinch === this.isPinching) return;
+
+    if (shouldPinch && this.isPointing) {
+      this._setSimPointing(false);
+    }
 
     this.isPinching = shouldPinch;
     if (shouldPinch) {
@@ -325,8 +397,9 @@ export class GestureController {
       const p = btn.getAttribute('data-sim-pose');
       let active = false;
       if (p === 'pinch') active = this.isPinching;
-      else if (p === 'fist') active = !this.isPinching && this.simTargetOpenness <= 0.12;
-      else if (p === 'open') active = !this.isPinching && this.simTargetOpenness >= 0.88;
+      else if (p === 'write') active = this.isPointing;
+      else if (p === 'fist') active = !this.isPinching && !this.isPointing && this.simTargetOpenness <= 0.12;
+      else if (p === 'open') active = !this.isPinching && !this.isPointing && this.simTargetOpenness >= 0.88;
       btn.classList.toggle('is-active', active);
     });
   }
@@ -407,8 +480,13 @@ export class GestureController {
       this.filterX.reset();
       this.filterY.reset();
       this.filterOpen.reset();
+      this.filterTipX.reset();
+      this.filterTipY.reset();
+      this.isPointing = false;
+      this.pointHoldFrames = 0;
+      this.pointReleaseFrames = 0;
 
-      this._setStatus('手势已就绪', '握拳白天 · 自由跟手转视角 · 张开渐变星海');
+      this._setStatus('手势已就绪', '握拳白天 · 张开星海 · 单食指雪地写字');
       if (this.callbacks.onStateChange) this.callbacks.onStateChange(true, 'camera');
       return true;
     } catch (err) {
@@ -444,12 +522,17 @@ export class GestureController {
     this.simPrevX = null;
     this.simPrevY = null;
     this.simPinchToggle = false;
+    this.simPointToggle = false;
+    this.simLeftMouseDown = false;
     this.simRightMouseDown = false;
     this.simKey3Down = false;
     this.isPinching = false;
+    this.isPointing = false;
     this.filterX.reset();
     this.filterY.reset();
     this.filterOpen.reset(0);
+    this.filterTipX.reset();
+    this.filterTipY.reset();
 
     if (this.simSliderEl) this.simSliderEl.value = '0';
 
@@ -476,9 +559,17 @@ export class GestureController {
     this.simPrevX = null;
     this.simPrevY = null;
     this.simPinchToggle = false;
+    this.simPointToggle = false;
+    this.simLeftMouseDown = false;
     this.simRightMouseDown = false;
     this.simKey3Down = false;
 
+    if (this.isPointing) {
+      this.isPointing = false;
+      this.pointHoldFrames = 0;
+      this.pointReleaseFrames = 0;
+      if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
+    }
     if (this.isPinching) {
       this.isPinching = false;
       if (this.callbacks.onPinchChange) this.callbacks.onPinchChange(false);
@@ -538,6 +629,11 @@ export class GestureController {
             this._setStatus('等待手掌入镜', '握拳白天自由转视角 · 张开渐变星海');
             if (this.callbacks.onHandPresence) this.callbacks.onHandPresence(false);
           }
+          if (this.isPointing && this.handLostFrames >= 4) {
+            this.isPointing = false;
+            this.pointReleaseFrames = 0;
+            if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
+          }
           if (this.isPinching && this.handLostFrames >= 6) {
             this.isPinching = false;
             this.pinchReleaseFrames = 0;
@@ -566,7 +662,7 @@ export class GestureController {
 
     // 2. Smooth 60fps edge-glide assist when hand comfortably nears frame left/right edge
     //    (allows effortless infinite 360° orbiting even within a fixed webcam FOV!)
-    if (this.hasHand && !this.isPinching && Math.abs(this.anchorX) > 0.62) {
+    if (this.hasHand && !this.isPinching && !this.isPointing && Math.abs(this.anchorX) > 0.62) {
       const excess = (Math.abs(this.anchorX) - 0.62) / 0.38;
       const edgeYaw = -Math.sign(this.anchorX) * excess * excess * 1.45 * delta;
       if (this.callbacks.onOrbitDelta) {
@@ -644,6 +740,56 @@ export class GestureController {
         this.pinchReleaseFrames = 0;
       }
       return;
+    }
+
+    // 2.5 Single Index-Finger Pointing -> Air-Write Directly onto the 3D Snowfield!
+    //     Requires index clearly extended while middle/ring/pinky stay curled & thumb separated.
+    const pointCandidate = fOpen[0] > 0.66 && otherThreeAvg < 0.32 && pinchDist > 0.42;
+    const pointExit = fOpen[0] < 0.46 || otherThreeAvg > 0.44 || pinchDist < 0.34;
+
+    if (!this.isPointing) {
+      if (pointCandidate) {
+        this.pointHoldFrames++;
+        if (this.pointHoldFrames >= 2) {
+          this.isPointing = true;
+          this.pointHoldFrames = 0;
+          this.pointReleaseFrames = 0;
+          this.filterTipX.reset();
+          this.filterTipY.reset();
+          this._setStatus('单指悬空 · 雪地写字', '移动食指落笔写雪 · 收指或握拳停笔');
+        }
+      } else {
+        this.pointHoldFrames = Math.max(0, this.pointHoldFrames - 1);
+      }
+    }
+
+    if (this.isPointing) {
+      if (pointExit) {
+        this.pointReleaseFrames++;
+        if (this.pointReleaseFrames >= 2) {
+          this.isPointing = false;
+          this.pointReleaseFrames = 0;
+          this.prevAnchorX = null;
+          this.prevAnchorY = null;
+          this._setStatus('已提笔停写', '握拳白天 · 张开星海 · 单食指雪地写字');
+          if (this.callbacks.onAirWrite) this.callbacks.onAirWrite(false, 0, 0, false);
+        } else {
+          return;
+        }
+      } else {
+        this.pointReleaseFrames = 0;
+        const rawTipX = 1.0 - normLm[8].x; // Mirrored natural left-right
+        const rawTipY = normLm[8].y;
+        const smX = this.filterTipX.filter(rawTipX, dt);
+        const smY = this.filterTipY.filter(rawTipY, dt);
+        // Comfort-ergonomic active zone [0.14..0.86] -> full viewport NDC [-1..1]
+        const ndcX = clamp01((smX - 0.14) / 0.72) * 2.0 - 1.0;
+        const ndcY = 1.0 - clamp01((smY - 0.14) / 0.72) * 2.0;
+        if (this.callbacks.onAirWrite) {
+          this.callbacks.onAirWrite(true, ndcX, ndcY, true);
+        }
+        return;
+      }
     }
 
     // 3. Continuous Analog Hand-Openness [0 = Fist/Daytime .. 1 = Wide-Open Palm/Starry Night]
@@ -731,6 +877,9 @@ export class GestureController {
       if (this.isPinching) {
         ox = SIM_POSES.pinch[i][0];
         oy = SIM_POSES.pinch[i][1];
+      } else if (this.isPointing) {
+        ox = SIM_POSES.point[i][0];
+        oy = SIM_POSES.point[i][1];
       } else {
         const f = SIM_POSES.fist[i];
         const o = SIM_POSES.open[i];
@@ -753,6 +902,15 @@ export class GestureController {
     this._drawOpennessGauge(this.currentOpenness);
 
     if (this.isPinching) return;
+
+    if (this.isPointing) {
+      const ndcX = this.simPointerX * 2.0 - 1.0;
+      const ndcY = 1.0 - this.simPointerY * 2.0;
+      if (this.callbacks.onAirWrite) {
+        this.callbacks.onAirWrite(true, ndcX, ndcY, this.simLeftMouseDown);
+      }
+      return;
+    }
 
     if (this.callbacks.onOpennessChange) {
       this.callbacks.onOpennessChange(this.currentOpenness, this.currentOpenness <= 0.04);
@@ -859,7 +1017,9 @@ export class GestureController {
 
     const toPt = (p) => ({ x: (1 - p.x) * w, y: p.y * h });
 
-    ctx.strokeStyle = this.isPinching
+    ctx.strokeStyle = this.isPointing
+      ? 'rgba(255, 224, 152, 0.96)'
+      : this.isPinching
       ? 'rgba(255, 196, 118, 0.96)'
       : isSimulated
       ? 'rgba(232, 198, 130, 0.86)'
@@ -875,7 +1035,17 @@ export class GestureController {
     }
     ctx.stroke();
 
-    if (this.isPinching) {
+    if (this.isPointing) {
+      const p8 = toPt(lm[8]);
+      const halo = ctx.createRadialGradient(p8.x, p8.y, 1.5, p8.x, p8.y, 17);
+      halo.addColorStop(0, 'rgba(255, 238, 186, 0.95)');
+      halo.addColorStop(0.55, 'rgba(255, 194, 108, 0.42)');
+      halo.addColorStop(1, 'rgba(255, 194, 108, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(p8.x, p8.y, 17, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (this.isPinching) {
       const p4 = toPt(lm[4]);
       const p8 = toPt(lm[8]);
       const mx = (p4.x + p8.x) * 0.5;

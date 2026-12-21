@@ -5,6 +5,7 @@ import { StardustTree } from './scene/StardustTree.js';
 import { LuxuryOrnaments } from './scene/LuxuryOrnaments.js';
 import { MiniatureBase } from './scene/MiniatureBase.js';
 import { WinterWorld } from './scene/WinterWorld.js';
+import { SnowWriter } from './scene/SnowWriter.js';
 import { PhotoGallery } from './scene/PhotoGallery.js';
 import { GestureController } from './interaction/GestureController.js';
 import { WinterAudioEngine } from './audio/WinterAudioEngine.js';
@@ -16,7 +17,12 @@ class LumiereChristmasApp {
     this.clock = new THREE.Clock();
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
+    this.airNdc = new THREE.Vector2();
     this.pointerDownPos = { x: 0, y: 0 };
+    this.snowWriteActive = false;
+    this.isMouseWriting = false;
+    this.airWriteActive = false;
+    this.isAirPenDown = false;
 
     // Animation state
     this.targetMorph = 0; // 0 = Daytime Tree State, 1 = Starry Night Nebula State
@@ -41,14 +47,17 @@ class LumiereChristmasApp {
     this.ornaments = new LuxuryOrnaments();
     this.miniatureBase = new MiniatureBase();
     this.winterWorld = new WinterWorld();
+    this.snowWriter = new SnowWriter((x, z) => this.winterWorld.getTerrainHeight(x, z));
+    this.winterWorld.attachSnowWriter(this.snowWriter);
     this.photoGallery = new PhotoGallery(this.sceneManager.renderer);
 
     this.assemblyGroup.add(this.stardustTree.group);
     this.assemblyGroup.add(this.ornaments.group);
     this.assemblyGroup.add(this.photoGallery.group);
-    // Mirror ice lake & surrounding 360° snowy alpine world stay anchored in space
+    // Endless velvet snowfield, cozy village & 3D snow-writing layer stay anchored in world space
     this.sceneManager.scene.add(this.miniatureBase.group);
     this.sceneManager.scene.add(this.winterWorld.group);
+    this.sceneManager.scene.add(this.snowWriter.group);
 
     // 3. Procedural Winter Audio Engine
     this.audio = new WinterAudioEngine();
@@ -57,6 +66,11 @@ class LumiereChristmasApp {
     this.hud = new HudController({
       onToggleGesture: () => this._handleToggleGesture(),
       onUploadFiles: (files) => this._handleUploadFiles(files),
+      onToggleSnowWrite: () => this._setSnowWriteActive(!this.snowWriteActive),
+      onSnowBrushSize: (size) => this.snowWriter.setBrushSize(size),
+      onSnowUndo: () => this._handleSnowUndo(),
+      onSnowClear: () => this._handleSnowClear(),
+      onSnowDone: () => this._handleSnowDone(),
       onToggleMorph: () => this.setMorphTarget(this.targetMorph < 0.5 ? 1 : 0),
       onToggleAudio: () => this._handleToggleAudio(),
       onCaptionChange: (caption, date) => this.photoGallery.updateFocusedCaption(caption, date),
@@ -77,7 +91,7 @@ class LumiereChristmasApp {
         onStateChange: (active, mode) => {
           this.sceneManager.gestureControlActive = active;
           this.sceneManager.gestureHandTracking = active && mode === 'simulated';
-          this.sceneManager.controls.enabled = !active || mode === 'camera';
+          this.sceneManager.controls.enabled = !active || mode === 'camera' || this.snowWriteActive;
           if (active) {
             this.sceneManager.syncGestureOrbitFromCamera();
           } else {
@@ -92,24 +106,28 @@ class LumiereChristmasApp {
           }
           // In camera mode, mouse orbit stays effortlessly usable whenever hand leaves the frame!
           if (this.gesture.mode === 'camera' && !this.photoGallery.focusedFrame) {
-            this.sceneManager.controls.enabled = !hasHand;
+            this.sceneManager.controls.enabled = !hasHand || this.snowWriteActive;
           }
         },
         onOpennessChange: (openness) => {
           this.setContinuousMorph(openness);
         },
         onOrbitDelta: (deltaTheta, deltaPhi) => {
-          if (!this.photoGallery.focusedFrame) {
+          if (!this.photoGallery.focusedFrame && !this.snowWriteActive) {
             this.sceneManager.nudgeGestureOrbit(deltaTheta, deltaPhi);
           }
         },
         onPinchChange: (isPinching) => {
           if (isPinching) {
+            if (this.snowWriteActive) this._setSnowWriteActive(false);
             const best = this.photoGallery.findBestCenterFrame(this.sceneManager.camera);
             this._focusPhoto(best);
           } else {
             this._dismissFocusedPhoto();
           }
+        },
+        onAirWrite: (active, ndcX, ndcY, isPenDown) => {
+          this._handleAirWrite(active, ndcX, ndcY, isPenDown);
         },
         onError: (msg) => {
           this.hud.showToast(msg, 3400);
@@ -160,7 +178,122 @@ class LumiereChristmasApp {
   async _handleToggleGesture() {
     const active = await this.gesture.toggle();
     if (active && this.gesture.mode === 'camera') {
-      this.hud.showToast('手势操控已开启 · 握拳白天自由转视角，张开手掌渐变星海');
+      this.hud.showToast('手势操控已开启 · 握拳白天，张开星海，伸单食指可悬空写雪');
+    }
+  }
+
+  _raycastSnow(ndcVec) {
+    if (!this.winterWorld.snowfieldMesh) return null;
+    this.raycaster.setFromCamera(ndcVec, this.sceneManager.camera);
+    const hits = this.raycaster.intersectObject(this.winterWorld.snowfieldMesh, false);
+    return hits.length > 0 ? hits[0].point : null;
+  }
+
+  _setSnowWriteActive(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.snowWriteActive) return;
+
+    if (next && this.photoGallery.focusedFrame) {
+      this._dismissFocusedPhoto();
+    }
+
+    this.snowWriteActive = next;
+    this.isMouseWriting = false;
+    this.snowWriter.endStroke();
+
+    if (next) {
+      this.photoGallery.setHoveredFrame(null);
+      this.container.classList.remove('pointer-hover');
+      this.container.classList.add('snow-write-cursor');
+      this.sceneManager.controls.enabled = true;
+      this.sceneManager.setSnowWriteMode(true);
+      this.hud.setSnowWriteState(true);
+      this.hud.showToast('雪地写字已开启 · 左键或单指书写，右键可调视角，按空格赏星光字迹', 3400);
+    } else {
+      this.container.classList.remove('snow-write-cursor');
+      this.sceneManager.setSnowWriteMode(false);
+      if (!this.airWriteActive) {
+        this.snowWriter.hideCursor();
+      }
+      this.hud.setSnowWriteState(false);
+      if (this.airWriteActive) {
+        this.hud.showSnowWriteBar(true);
+      }
+      if (this.gesture.active && this.gesture.mode === 'simulated') {
+        this.sceneManager.controls.enabled = false;
+      }
+    }
+  }
+
+  _handleSnowUndo() {
+    if (!this.snowWriteActive && !this.airWriteActive && !this.snowWriter.hasContent) return;
+    const undone = this.snowWriter.undo();
+    if (undone) {
+      this.hud.showToast('已撤销上一笔', 1400);
+    }
+  }
+
+  _handleSnowClear() {
+    const started = this.snowWriter.clearAnimated();
+    if (started) {
+      this.audio.playSnowClearChime();
+      this.hud.showToast('新雪轻拂，雪原重归无瑕', 2000);
+    } else {
+      this.hud.showToast('雪地已是平整无瑕的新雪', 1600);
+    }
+  }
+
+  _handleSnowDone() {
+    if (this.snowWriteActive) {
+      this._setSnowWriteActive(false);
+    }
+    if (this.airWriteActive) {
+      this.gesture.releaseSimulatedPointing();
+    }
+  }
+
+  _handleAirWrite(active, ndcX, ndcY, isPenDown) {
+    if (!active) {
+      if (this.isAirPenDown) {
+        this.isAirPenDown = false;
+        this.snowWriter.endStroke();
+      }
+      this.airWriteActive = false;
+      if (!this.snowWriteActive) {
+        this.snowWriter.hideCursor();
+        this.hud.showSnowWriteBar(false);
+      }
+      return;
+    }
+
+    if (this.photoGallery.focusedFrame) return;
+
+    this.airWriteActive = true;
+    this.hud.showSnowWriteBar(true);
+    this.airNdc.set(ndcX, ndcY);
+    const hit = this._raycastSnow(this.airNdc);
+
+    if (hit) {
+      this.snowWriter.setCursor(hit, isPenDown);
+      if (isPenDown) {
+        if (!this.isAirPenDown) {
+          this.isAirPenDown = true;
+          this.snowWriter.beginStroke(hit.x, hit.z);
+          this.audio.playSnowScratch(0.32);
+        } else {
+          const dist = this.snowWriter.addPoint(hit.x, hit.z);
+          if (dist > 0.04) this.audio.playSnowScratch(dist);
+        }
+      } else if (this.isAirPenDown) {
+        this.isAirPenDown = false;
+        this.snowWriter.endStroke();
+      }
+    } else {
+      this.snowWriter.hideCursor();
+      if (this.isAirPenDown) {
+        this.isAirPenDown = false;
+        this.snowWriter.endStroke();
+      }
     }
   }
 
@@ -207,10 +340,38 @@ class LumiereChristmasApp {
     dom.addEventListener('pointerdown', (e) => {
       this.pointerDownPos.x = e.clientX;
       this.pointerDownPos.y = e.clientY;
+
+      if (this.snowWriteActive) {
+        const isPrimary = e.pointerType === 'touch' || e.button === 0;
+        if (!isPrimary) return;
+        updatePointer(e);
+        const hit = this._raycastSnow(this.pointer);
+        if (hit) {
+          this.isMouseWriting = true;
+          this.snowWriter.beginStroke(hit.x, hit.z);
+          this.snowWriter.setCursor(hit, true);
+          this.audio.playSnowScratch(0.35);
+        }
+      }
     });
 
     dom.addEventListener('pointermove', (e) => {
       updatePointer(e);
+
+      if (this.snowWriteActive) {
+        const hit = this._raycastSnow(this.pointer);
+        if (hit) {
+          this.snowWriter.setCursor(hit, this.isMouseWriting);
+          if (this.isMouseWriting) {
+            const dist = this.snowWriter.addPoint(hit.x, hit.z);
+            if (dist > 0.04) this.audio.playSnowScratch(dist);
+          }
+        } else {
+          this.snowWriter.hideCursor();
+        }
+        return;
+      }
+
       if (this.photoGallery.focusedFrame) {
         this.container.classList.remove('pointer-hover');
         return;
@@ -222,7 +383,17 @@ class LumiereChristmasApp {
       this.container.classList.toggle('pointer-hover', Boolean(hitFrame));
     });
 
+    this._onGlobalPointerUp = () => {
+      if (this.isMouseWriting) {
+        this.isMouseWriting = false;
+        this.snowWriter.endStroke();
+      }
+    };
+    window.addEventListener('pointerup', this._onGlobalPointerUp);
+    window.addEventListener('pointercancel', this._onGlobalPointerUp);
+
     dom.addEventListener('pointerup', (e) => {
+      if (this.snowWriteActive) return;
       const moved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
       if (moved > 6) return; // Ignore orbit drag releases
 
@@ -249,6 +420,7 @@ class LumiereChristmasApp {
       this.stardustTree.onResize();
       this.miniatureBase.onResize();
       this.winterWorld.onResize();
+      this.snowWriter.onResize();
     };
     window.addEventListener('resize', this._onResize);
 
@@ -303,6 +475,7 @@ class LumiereChristmasApp {
     this.ornaments.update(this.elapsed, this.currentMorph, this.introProgress);
     this.miniatureBase.update(this.elapsed, this.currentMorph, this.introProgress);
     this.winterWorld.update(this.elapsed, this.currentMorph);
+    this.snowWriter.update(this.elapsed, delta, this.currentMorph);
     document.body.classList.toggle('is-night', this.currentMorph > 0.48);
     this.photoGallery.update(
       this.elapsed,
@@ -318,12 +491,15 @@ class LumiereChristmasApp {
   dispose() {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('pointerup', this._onGlobalPointerUp);
+    window.removeEventListener('pointercancel', this._onGlobalPointerUp);
     this.gesture.dispose();
     this.audio.dispose();
     this.stardustTree.dispose();
     this.ornaments.dispose();
     this.miniatureBase.dispose();
     this.winterWorld.dispose();
+    this.snowWriter.dispose();
     this.photoGallery.dispose();
     this.sceneManager.dispose();
   }

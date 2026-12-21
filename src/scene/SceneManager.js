@@ -263,6 +263,16 @@ export class SceneManager {
     this.gestureTargetPhi = Math.PI * 0.46;
     this.syncGestureOrbitFromCamera();
 
+    // Smooth camera preset transitions for Snow-Write Mode
+    this.snowWriteMode = false;
+    this.savedCameraPos = null;
+    this.savedControlsTarget = null;
+    this.cameraTransition = null;
+    this.controls.addEventListener('start', () => {
+      // Never fight manual user drag/zoom during an auto-glide
+      this.cameraTransition = null;
+    });
+
     this._setupPostProcessing();
   }
 
@@ -356,6 +366,57 @@ export class SceneManager {
     );
   }
 
+  setSnowWriteMode(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.snowWriteMode) return;
+    this.snowWriteMode = next;
+
+    if (next) {
+      this.savedCameraPos = this.camera.position.clone();
+      this.savedControlsTarget = this.controls.target.clone();
+      // Left-drag & 1-finger touch write in the snow; right-drag & scroll/pinch still adjust view!
+      this.controls.mouseButtons = {
+        LEFT: null,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.ROTATE
+      };
+      this.controls.touches = {
+        ONE: null,
+        TWO: THREE.TOUCH.DOLLY_ROTATE
+      };
+      this.cameraTransition = {
+        fromPos: this.camera.position.clone(),
+        toPos: new THREE.Vector3(0, 7.35, 20.8),
+        fromTarget: this.controls.target.clone(),
+        toTarget: new THREE.Vector3(0, -0.55, 3.6),
+        elapsed: 0,
+        duration: 0.85
+      };
+    } else {
+      this.controls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN
+      };
+      this.controls.touches = {
+        ONE: THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_PAN
+      };
+      if (this.savedCameraPos && this.savedControlsTarget) {
+        this.cameraTransition = {
+          fromPos: this.camera.position.clone(),
+          toPos: this.savedCameraPos.clone(),
+          fromTarget: this.controls.target.clone(),
+          toTarget: this.savedControlsTarget.clone(),
+          elapsed: 0,
+          duration: 0.85
+        };
+      }
+      this.savedCameraPos = null;
+      this.savedControlsTarget = null;
+    }
+  }
+
   update(elapsed, delta, morphProgress, isInspectingPhoto) {
     const night = THREE.MathUtils.clamp(morphProgress, 0, 1);
     const sunsetBell = Math.pow(Math.sin(night * Math.PI), 1.15);
@@ -394,7 +455,19 @@ export class SceneManager {
     this.bloomPass.threshold = THREE.MathUtils.lerp(0.90, 0.84, night);
     this.vignettePass.uniforms.uDarkness.value = THREE.MathUtils.lerp(0.24, 0.62, night);
 
-    if (!isInspectingPhoto && this.gestureControlActive && this.gestureHandTracking) {
+    if (this.cameraTransition && !isInspectingPhoto) {
+      this.cameraTransition.elapsed += delta;
+      const t = Math.min(1, this.cameraTransition.elapsed / this.cameraTransition.duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      this.camera.position.lerpVectors(this.cameraTransition.fromPos, this.cameraTransition.toPos, ease);
+      this.controls.target.lerpVectors(this.cameraTransition.fromTarget, this.cameraTransition.toTarget, ease);
+      this.camera.lookAt(this.controls.target);
+      this.syncGestureOrbitFromCamera();
+      if (t >= 1) {
+        this.cameraTransition = null;
+        this.controls.update();
+      }
+    } else if (!isInspectingPhoto && this.gestureControlActive && this.gestureHandTracking && !this.snowWriteMode) {
       // Silky 60fps direct hand-follow interpolation (zero stutter between 30fps webcam frames!)
       this.gestureOffset.copy(this.camera.position).sub(this.controls.target);
       this.spherical.setFromVector3(this.gestureOffset);
@@ -406,7 +479,7 @@ export class SceneManager {
       this.gestureOffset.setFromSpherical(this.spherical);
       this.camera.position.copy(this.controls.target).add(this.gestureOffset);
       this.camera.lookAt(this.controls.target);
-    } else if (!isInspectingPhoto && !this.gestureControlActive) {
+    } else if (!isInspectingPhoto && (!this.gestureControlActive || this.snowWriteMode)) {
       this.controls.update();
     } else if (!isInspectingPhoto && this.gestureControlActive && !this.gestureHandTracking) {
       this.controls.update();

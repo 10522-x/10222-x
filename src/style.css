@@ -52,6 +52,11 @@ body {
   cursor: pointer;
 }
 
+#canvas-root.snow-write-cursor,
+#canvas-root.snow-write-cursor:active {
+  cursor: crosshair;
+}
+
 /* Intro Light Curtain */
 .intro-curtain {
   position: fixed;
@@ -154,7 +159,7 @@ body {
   top: 24px;
   right: 24px;
   z-index: 18;
-  width: 214px;
+  width: 234px;
   padding: 8px;
   border-radius: 16px;
   background: rgba(6, 16, 20, 0.56);
@@ -270,7 +275,7 @@ body {
 
 .sim-pill-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 5px;
 }
 
@@ -375,6 +380,74 @@ body {
 .inspector-close-btn:hover {
   background: rgba(232, 198, 130, 0.22);
   border-color: rgba(232, 198, 130, 0.5);
+}
+
+/* Snow-Writing Floating Toolbar */
+.snow-write-bar {
+  position: fixed;
+  bottom: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  background: rgba(7, 17, 20, 0.68);
+  border: 1px solid rgba(232, 198, 130, 0.30);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
+  transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.snow-write-bar.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(10px);
+}
+
+.snow-brush-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.snow-tool-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: rgba(232, 198, 130, 0.06);
+  color: rgba(245, 239, 227, 0.84);
+  font-family: var(--font-serif);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.22s ease, border-color 0.22s ease, color 0.22s ease;
+}
+
+.snow-tool-btn:hover {
+  background: rgba(232, 198, 130, 0.16);
+  color: var(--ivory-text);
+}
+
+.snow-tool-btn.is-active {
+  background: rgba(232, 198, 130, 0.24);
+  border-color: rgba(255, 184, 108, 0.58);
+  color: var(--gold-champagne);
+}
+
+.snow-tool-warm {
+  border-color: rgba(232, 198, 130, 0.18);
+  color: #f6dfb2;
+}
+
+.snow-tool-warm:hover {
+  background: rgba(255, 184, 108, 0.20);
+  border-color: rgba(255, 184, 108, 0.48);
 }
 
 /* Subtle Toast */

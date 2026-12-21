@@ -11,6 +11,8 @@ export class WinterAudioEngine {
     this.enabled = false;
     this.stepTimer = null;
     this.noteIndex = 0;
+    this.noiseBuffer = null;
+    this.lastScratchMs = 0;
 
     // Gentle D-major / Lydian winter music-box phrase (Hz)
     this.melody = [
@@ -197,6 +199,95 @@ export class WinterAudioEngine {
     setTimeout(() => {
       if (this.enabled) this._playCelestaNote(second, 0.08, 1.15);
     }, 85);
+  }
+
+  _ensureNoiseBuffer() {
+    if (this.noiseBuffer || !this.ctx) return;
+    const sampleRate = this.ctx.sampleRate;
+    const length = Math.floor(sampleRate * 1.4);
+    const buffer = this.ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      // Soft velvet snow-grain filtered noise
+      last = last * 0.48 + white * 0.52;
+      data[i] = last;
+    }
+    this.noiseBuffer = buffer;
+  }
+
+  /**
+   * Subtle velvety powder-snow scraping whisper while carving strokes in the snow.
+   */
+  playSnowScratch(speed = 0.2) {
+    if (!this.enabled || !this.ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastScratchMs < 72) return;
+    this.lastScratchMs = nowMs;
+
+    this._ensureNoiseBuffer();
+    if (!this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const clampedSpeed = Math.min(1, Math.max(0.05, speed * 2.4));
+    filter.frequency.setValueAtTime(1450 + clampedSpeed * 950 + Math.random() * 260, now);
+    filter.Q.setValueAtTime(1.65, now);
+
+    const gain = this.ctx.createGain();
+    const peak = 0.026 + clampedSpeed * 0.042;
+    const dur = 0.095 + Math.random() * 0.045;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+
+    const offset = Math.random() * Math.max(0.1, this.noiseBuffer.duration - 0.25);
+    src.start(now, offset, dur + 0.02);
+  }
+
+  /**
+   * Gentle winter breeze + crystalline shimmer when brushing fresh snow over writing ("拂雪重来").
+   */
+  playSnowClearChime() {
+    if (!this.enabled || !this.ctx) return;
+    this._ensureNoiseBuffer();
+    if (this.noiseBuffer) {
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1100, now);
+      filter.frequency.exponentialRampToValueAtTime(2400, now + 0.55);
+      filter.frequency.exponentialRampToValueAtTime(900, now + 1.15);
+      filter.Q.setValueAtTime(1.2, now);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.075, now + 0.28);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      src.start(now, 0, 1.25);
+    }
+
+    [880.0, 1174.66, 1318.51].forEach((f, idx) => {
+      setTimeout(() => {
+        if (this.enabled) this._playCelestaNote(f, 0.08, 1.3);
+      }, idx * 110);
+    });
   }
 
   dispose() {
